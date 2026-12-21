@@ -1,0 +1,102 @@
+# BlueOcean 収益ダッシュボード
+
+売上・稼働率・単価（ADR / RevPAR）の分析と、Beds24 の料金の見直しを1つにまとめたツールです。
+
+- **サマリー**：月の売上（予約総額）・稼働率・ADR・RevPAR、前年比・前月比、月次売上の3年推移、予約サイト別構成、施設ランキング、Excel出力
+- **料金カレンダー**：施設×日付で「現在価格 → 推奨価格」を表示。根拠（基準価格・曜日・需要・予約ペース・直前）を確認し、選んだものを承認
+- **データ・設定**：report5 の取り込み、Beds24 の手動同期、施設ごとの下限/上限価格と集計開始日
+
+構成：Next.js 16（App Router）+ Tailwind CSS 4 を Vercel で公開、データとログインは Supabase（Postgres + Auth）、コードは GitHub。
+
+## 安全のための決まり
+
+- **Beds24 の料金は画面からは書き換わりません。** 画面で「承認」すると承認済みバッチとして保存されるだけです。反映は `npm run apply` で行い、書き込み後に価格を読み戻して一致を確認し、結果を記録します。
+- 1回の見直しで変える幅は、現在価格から **±15% まで**（`src/lib/pricing.ts` の `maxStep`）。施設ごとの下限・上限も守ります。
+- ゲスト名・メモは保存しません。登録したメールアドレスの人だけがログインして閲覧できます（Supabase の RLS）。
+
+## 数字の定義
+
+| 指標 | 定義 |
+|---|---|
+| 売上（予約総額） | 予約の価格を泊ごとに按分してその泊の月に計上 ＋ 有料キャンセル（チェックイン月） |
+| 稼働率 | 販売泊数 ÷（販売可能泊数 − 売り止め泊数）。売り止め＝オーナー利用・メンテ等（tougou-b / megumi-b で売上0、Beds24 の black） |
+| ADR | 宿泊売上 ÷ 販売泊数 |
+| RevPAR | 宿泊売上 ÷（販売可能泊数 − 売り止め泊数） |
+| 販売可能泊数 | 各施設の「集計開始日」（未設定なら最初の宿泊日）以降の日数 |
+
+データの優先順位：Beds24 の予約が正。report5 は、同じ施設・同じ日程の Beds24 予約が無い場合だけ使います（過去分の補完）。
+
+### 推奨価格の計算（`src/lib/pricing.ts`）
+
+推奨 = 基準価格 × 曜日・祝前日 × 需要 × 予約ペース × 直前割 → ¥100単位に丸め → 下限/上限 → 現在価格±15%
+
+- 基準価格：同じ月の過去3年のADR（直近の年ほど重く：3:2:1）
+- 曜日・祝前日：その施設の平日／金曜／土曜・祝前日／繁忙期（年末年始・GW・お盆）のADR比（データが少ないほど1に寄せる）
+- 需要：その月の過去の稼働率が85%超なら+5%、50%未満なら−5%
+- 予約ペース：今後28日以上の予約済み泊数を前年同時点と比較（Beds24の予約日時が必要）
+- 直前割：空室のまま3日以内−12%、7日以内−7%、14日以内−3%
+
+祝日は `src/lib/holidays.ts` に2028年まで入っています。毎年追加してください。
+
+## セットアップ（初回のみ）
+
+### 1. Supabase
+
+1. https://supabase.com で新しいプロジェクトを作成（リージョンは Tokyo 推奨）
+2. SQL Editor で `supabase/migrations/20261222000000_init.sql` を実行
+3. 利用者を登録：`insert into app_members (email) values ('you@example.com');`
+4. Authentication → URL Configuration の Site URL と Redirect URLs に、Vercel の URL（例 `https://xxxx.vercel.app/auth/confirm`）を追加
+5. Project Settings → API Keys から URL・Publishable key・Secret key を控える
+
+### 2. Vercel
+
+1. https://vercel.com で GitHub リポジトリをインポート
+2. **Root Directory を `revenue-tool`** に設定
+3. Environment Variables に `.env.example` の項目を設定（`SUPABASE_SECRET_KEY` と `BEDS24_REFRESH_TOKEN` は Production のみ推奨）
+4. デプロイ。毎朝 5:10（JST）に `/api/cron/sync` が自動で Beds24 と同期します（`vercel.json`）
+
+Supabase の値を入れずにデプロイすると、デモデータで動きます。
+
+### 3. Beds24
+
+1. Beds24 → Settings → Account → API で招待コード（invite code）を作成。スコープ：`read:properties` `read:bookings` `read:inventory`（料金反映に `write:inventory`）
+2. `POST https://beds24.com/api/v2/authentication/setup`（ヘッダー `code: 招待コード`）で refresh token を取得し、`BEDS24_REFRESH_TOKEN` に設定
+3. 「データ・設定」で「過去分も含めて全件を読み直す」にチェックして同期
+
+### 4. 過去3年分の report5（Dropbox）
+
+```bash
+cp .env.example .env.local   # 値を入れる
+npm run import:dropbox -- --dry-run          # 件数の確認だけ
+npm run import:dropbox -- --from 202301      # 取り込み
+```
+
+画面の「データ・設定」から report5.xlsx を直接アップロードすることもできます。
+
+## 料金の反映（承認後）
+
+```bash
+npm run apply -- --latest --dry-run     # 承認済みの最新バッチの内容を確認
+npm run apply -- --latest --limit 1     # 初回は1件だけ書き込んで確認
+npm run apply -- --latest               # 残りを反映
+```
+
+## 開発
+
+```bash
+npm install
+npm run dev        # http://localhost:3000（Supabase未設定ならデモデータ）
+npm test           # 指標・推奨価格・report5読み込みのテスト
+npm run typecheck && npm run lint && npm run build
+```
+
+| 場所 | 内容 |
+|---|---|
+| `src/lib/metrics.ts` | 売上・稼働率・ADR・RevPAR |
+| `src/lib/pricing.ts` | 推奨価格 |
+| `src/lib/import/report5.ts` | report5.xlsx / report.csv の読み込み（列は見出し名で判定） |
+| `src/lib/beds24.ts` | Beds24 API v2 クライアント |
+| `src/lib/sync/jobs.ts` | 取り込み・同期処理 |
+| `src/app/(app)/` | 画面（summary / pricing / data） |
+| `scripts/` | Dropbox一括取り込み・Beds24同期・料金反映 |
+| `supabase/migrations/` | テーブルとアクセス権 |
