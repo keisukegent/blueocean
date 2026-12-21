@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>施設別レビュー分析｜2026年6〜11月</title>
+<style>
+.viz-root{
+  color-scheme:light;
+  --bg:#f6f5f2; --surface-1:#ffffff; --surface-2:#f1f0ec; --hair:#e4e2dc;
+  --text-primary:#191919; --text-secondary:#666666; --text-tertiary:#8a8a8a;
+  --series-1:#257de0; --s5:#1b64be; --s4:#84b9f3; --slow:#f18a59; --crit:#dc3c3d; --good:#0a7d1d;
+  --seq-0:#f1f0ec; --seq-1:#cce3fd; --seq-2:#84b9f3; --seq-3:#338ced; --seq-4:#1757ac;
+}
+@media (prefers-color-scheme: dark){
+  :root:where(:not([data-theme="light"])) .viz-root{
+    color-scheme:dark;
+    --bg:#121212; --surface-1:#191919; --surface-2:#222222; --hair:#333333;
+    --text-primary:#efefef; --text-secondary:#9c9c9c; --text-tertiary:#7a7a7a;
+    --series-1:#338ced; --s5:#338ced; --s4:#1757ac; --slow:#f18a59; --crit:#eb6263; --good:#0aac23;
+    --seq-0:#222222; --seq-1:#0e3d7e; --seq-2:#1757ac; --seq-3:#338ced; --seq-4:#84b9f3;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Yu Gothic",sans-serif;}
+.viz-root{background:var(--bg);color:var(--text-primary);min-height:100vh;padding:32px 20px 64px;line-height:1.6}
+.wrap{max-width:1080px;margin:0 auto}
+h1{font-size:26px;margin:0 0 4px;letter-spacing:.01em}
+h2{font-size:18px;margin:40px 0 4px}
+.sub{color:var(--text-secondary);font-size:14px;margin:0 0 4px}
+.note{color:var(--text-tertiary);font-size:12px}
+.card{background:var(--surface-1);border:1px solid var(--hair);border-radius:12px;padding:20px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-top:20px}
+.kpi .v{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums}
+.kpi .l{font-size:13px;color:var(--text-secondary)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:760px){.grid2{grid-template-columns:1fr}}
+.alert{border-left:4px solid var(--crit)}
+.alert h3{margin:0 0 8px;font-size:15px}
+.alert ul{margin:0;padding-left:20px;font-size:14px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{padding:6px 8px;text-align:left;border-bottom:1px solid var(--hair);vertical-align:middle}
+th{font-weight:600;color:var(--text-secondary);font-size:12px}
+td.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.rank td{height:34px}
+.fname{font-weight:600}
+.small-n{color:var(--text-tertiary);font-weight:400;font-size:11px;margin-left:4px}
+svg text{fill:var(--text-secondary);font-size:11px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--text-secondary);margin:8px 0}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.heat td.c{text-align:center;font-variant-numeric:tabular-nums;width:88px;border:2px solid var(--surface-1);border-radius:4px}
+.facs{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px;margin-top:12px}
+.fac h3{margin:0;font-size:16px}
+.fac .meta{display:flex;gap:16px;align-items:baseline;margin:6px 0 10px}
+.fac .avg{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+.fac h4{font-size:12px;margin:12px 0 4px;color:var(--text-secondary);font-weight:600}
+.fac ul{margin:0;padding-left:18px;font-size:13px}
+.fac .act{margin-top:12px;font-size:13px;background:var(--surface-2);border-radius:8px;padding:8px 10px}
+.fac .act b{font-size:12px;color:var(--text-secondary);display:block}
+.fac blockquote{margin:12px 0 0;font-size:13px;color:var(--text-secondary);border-left:3px solid var(--hair);padding-left:10px}
+.fac blockquote span{display:block;font-size:11px;color:var(--text-tertiary)}
+.stackbar{display:flex;gap:2px;height:10px;border-radius:4px;overflow:hidden}
+.stackbar div{height:100%}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.tag{font-size:12px;background:var(--surface-2);border-radius:999px;padding:2px 10px}
+.prio{display:inline-block;font-size:11px;font-weight:700;color:#fff;background:var(--crit);border-radius:4px;padding:1px 6px;margin-left:6px;vertical-align:2px}
+details{margin-top:12px;font-size:12px;color:var(--text-secondary)}
+details li{margin:2px 0}
+#tip{position:fixed;pointer-events:none;background:var(--surface-1);color:var(--text-primary);border:1px solid var(--hair);box-shadow:0 4px 16px rgba(0,0,0,.12);border-radius:8px;padding:6px 10px;font-size:12px;display:none;z-index:10;white-space:nowrap}
+.hit{cursor:default}
+footer{margin-top:48px;font-size:12px;color:var(--text-tertiary)}
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap" id="app"></div>
+<div id="tip"></div>
+</div>
+<script>
+const D = {"overall": {"n": 228, "avg": 4.78, "s5": 192, "low": 11, "facilities": 16}, "monthly": [{"m": "2026-06", "n": 40, "avg": 4.78, "s5": 33}, {"m": "2026-07", "n": 45, "avg": 4.71, "s5": 35}, {"m": "2026-08", "n": 39, "avg": 4.67, "s5": 31}, {"m": "2026-09", "n": 32, "avg": 4.72, "s5": 27}, {"m": "2026-10", "n": 37, "avg": 4.86, "s5": 33}, {"m": "2026-11", "n": 35, "avg": 4.94, "s5": 33}], "fac": [{"key": "A", "name": "定員8名・JUNGLIA近くの一棟", "n": 33, "avg": 4.91, "s5": 31, "s4": 1, "low": 1, "tags": [["家具やシーツ類が清潔だった", 19], ["バスルームがきれいだった", 17], ["キッチンがきれいだった", 16], ["整頓されていた", 13]], "monthly": [{"m": "2026-06", "n": 9, "avg": 4.89}, {"m": "2026-07", "n": 6, "avg": 5.0}, {"m": "2026-08", "n": 2, "avg": 4.0}, {"m": "2026-09", "n": 1, "avg": 5.0}, {"m": "2026-10", "n": 10, "avg": 5.0}, {"m": "2026-11", "n": 5, "avg": 5.0}], "listings": ["家族・グループ定員8名/JUNGLIA10分/各ビーチ・今帰仁城跡8分/美ら海水族館・古宇利島18分", "家族・グループ定員8名/話題JUNGLIA12分/ビーチ・今帰仁城8分/美ら海水族館・古宇利島18分"], "good": ["寝具・浴室・キッチンの清潔さ（タグ最多）", "木の香りがする室内、ベビーベッド・ベビーチェアの用意", "スーパー・飲食店が近く観光拠点に便利"], "bad": ["小さな虫、寝室2部屋の遮光不足（朝日で眠れない）", "朝の車の音・鐘の音、タオルが薄い"], "action": "寝室に遮光カーテンを追加し、タオルを入れ替える", "quote": "ベビーベッドとベビーチェアまで用意してくださって感動しました。", "ql": "韓国語から翻訳", "issues": {"虫": 1, "臭い": 1, "騒音・遮光": 1}}, {"key": "B", "name": "琉球古民家 蒼", "n": 29, "avg": 4.93, "s5": 27, "s4": 2, "low": 0, "tags": [["家具やシーツ類が清潔だった", 11], ["バスルームがきれいだった", 10], ["キッチンがきれいだった", 10], ["整頓されていた", 9]], "monthly": [{"m": "2026-06", "n": 4, "avg": 5.0}, {"m": "2026-07", "n": 8, "avg": 4.88}, {"m": "2026-08", "n": 3, "avg": 5.0}, {"m": "2026-09", "n": 5, "avg": 5.0}, {"m": "2026-10", "n": 5, "avg": 4.8}, {"m": "2026-11", "n": 4, "avg": 5.0}], "listings": ["【琉球古民家蒼】悠久の静けさ漂う古民家にモダンの彩り。美ら海5分の隠れ家にシンプルステイ。"], "good": ["古民家の雰囲気と清潔さの両立", "夜に自然の音が聞こえる癒しの空間", "子どもが庭で遊べる"], "bad": ["臭いの指摘、自然由来の虫への注意喚起"], "action": "防虫と換気を徹底し、洗濯ネットを置く", "quote": "ここに泊まった後に5つ星ホテルへ行きましたが、ここのことばかり思い出します。", "ql": "韓国語から翻訳", "issues": {"臭い": 1, "虫": 1}}, {"key": "G", "name": "ビーチ数秒・屋上オーシャンビューの古民家", "n": 29, "avg": 4.79, "s5": 25, "s4": 2, "low": 2, "tags": [["家具やシーツ類が清潔だった", 8], ["記載どおりだった", 8], ["整頓されていた", 7], ["写真どおりだった", 7]], "monthly": [{"m": "2026-06", "n": 6, "avg": 4.67}, {"m": "2026-07", "n": 3, "avg": 4.33}, {"m": "2026-08", "n": 5, "avg": 4.6}, {"m": "2026-09", "n": 4, "avg": 5.0}, {"m": "2026-10", "n": 6, "avg": 5.0}, {"m": "2026-11", "n": 5, "avg": 5.0}], "listings": ["ビーチ数秒！屋上絶景オーシャンビュー/JUNGLIA・美ら海水族館・古宇利島15分/海辺の古民家時間", "ビーチ数秒！屋上絶景オーシャンビュー/JUNGLIA・美ら海水族館・古宇利島15分/海辺の琉球古民家", "ビーチ数秒！屋上絶景オーシャンビュー/JUNGLIA・美ら海水族館・古宇利島15分/静かな古民家時間", "ビーチ数秒！屋上絶景オーシャンビュー/JUNGLIA・美ら海水族館・古宇利島15分/静かな琉球古民家"], "good": ["ビーチ目の前の立地", "滑り台・ブランコ・おもちゃで子どもが大喜び", "ホストの情報提供が丁寧"], "bad": ["ゴミの残り・メンテナンス不足（6月）", "海が見えるのは屋上だけで、周りが囲まれている（期待とのズレ）", "内装に沖縄らしさが少ない／夜に行ける場所がない"], "action": "清掃後チェックを強化し、写真と説明文で眺望を正確に伝える", "quote": "入居案内が充実していて立地も最高。すぐ隣が海で、家はとても清潔、子どもたちも大喜びでした。", "ql": "中国語から翻訳", "issues": {"清掃・メンテ": 1, "立地・周辺": 2}}, {"key": "C", "name": "丘の上のプライベートヴィラ（本部）", "n": 25, "avg": 4.56, "s5": 18, "s4": 5, "low": 2, "tags": [["バスルームがきれいだった", 6], ["家具やシーツ類が清潔だった", 5], ["ホストの返答が早かった", 4], ["常に返答があった", 4]], "monthly": [{"m": "2026-06", "n": 4, "avg": 4.75}, {"m": "2026-07", "n": 7, "avg": 4.29}, {"m": "2026-08", "n": 7, "avg": 4.57}, {"m": "2026-09", "n": 3, "avg": 4.33}, {"m": "2026-10", "n": 2, "avg": 5.0}, {"m": "2026-11", "n": 2, "avg": 5.0}], "listings": ["海を望む丘の上のプライベートヴィラ。本部の自然に包まれる贅沢な滞在。美ら海エリアで特別な休日体験を!"], "good": ["プライベート感・広い庭・星空", "キッチン用品が充実し自炊しやすい", "山の上の見晴らし"], "bad": ["ナビが未舗装の山道を案内する（1つ星の主因）", "鍵・入室手順のトラブル（8月に2件）", "夜間の音が聞こえる（防音）、アリ・ヤモリ", "夜は真っ暗で、コンビニまで車で約10分"], "action": "舗装路ルートを地図付きで案内し、鍵の手順と防音を見直す（最優先）", "quote": "プライベート感たっぷりの素敵なお宿でした。時間を気にせずゆっくり過ごすには最高のところです。", "ql": "原文", "issues": {"入室・道案内・鍵": 3, "立地・周辺": 3, "騒音・遮光": 1, "清掃・メンテ": 1, "虫": 2, "臭い": 1}}, {"key": "E", "name": "隠れ宿 chi・chi（瀬底）", "n": 20, "avg": 4.7, "s5": 15, "s4": 4, "low": 1, "tags": [["手順がわかりやすかった", 4], ["家具やシーツ類が清潔だった", 4], ["写真どおりだった", 3], ["簡単に入室できた", 3]], "monthly": [{"m": "2026-06", "n": 3, "avg": 4.33}, {"m": "2026-07", "n": 2, "avg": 4.5}, {"m": "2026-08", "n": 5, "avg": 4.8}, {"m": "2026-09", "n": 4, "avg": 5.0}, {"m": "2026-10", "n": 5, "avg": 4.6}, {"m": "2026-11", "n": 1, "avg": 5.0}], "listings": ["大切な人と特別な時間を！古民家リゾート「隠れ宿～chi・chi」／瀬底ビーチ5分、美ら海水族館10分", "瀬底島の豊かな自然に包まれた大人の隠れ宿｜屋上露天風呂から月や満天の星空を愉しむ一棟貸の古民家"], "good": ["島の静けさとプライベート感", "設備・備品の質が高く、ビーチ用品も充実", "ホストの返答が早い"], "bad": ["場所が見つけにくく、チェックイン案内に誤りがあった", "入口が狭い・駐車しづらい・ドアがきしむ", "蚊・クモの巣が多い、椅子の故障"], "action": "写真付きのアクセス・駐車案内を作り直し、防虫対策をする", "quote": "非常に過ごしやすく、心地よい時間になりました。ご対応も迅速で大変助かりました。", "ql": "原文", "issues": {"入室・道案内・鍵": 4, "清掃・メンテ": 1, "虫": 1}}, {"key": "F", "name": "Villa Fukugi", "n": 18, "avg": 4.94, "s5": 17, "s4": 1, "low": 0, "tags": [["バスルームがきれいだった", 8], ["整頓されていた", 7], ["家具やシーツ類が清潔だった", 6], ["記載どおりだった", 6]], "monthly": [{"m": "2026-06", "n": 3, "avg": 5.0}, {"m": "2026-07", "n": 6, "avg": 5.0}, {"m": "2026-08", "n": 1, "avg": 4.0}, {"m": "2026-09", "n": 2, "avg": 5.0}, {"m": "2026-10", "n": 4, "avg": 5.0}, {"m": "2026-11", "n": 2, "avg": 5.0}], "listings": ["Villa Fukugi☆日常とは違う5感を満たす時間のためのお家⭐12人まで宿泊可！", "日常とは違う5感を満たす時間のためのお家/12人まで宿泊可！BBQ可", "日常とは違う5感を満たす時間のためのお家/12人まで宿泊可！BBQ可　Villa Fukugi"], "good": ["広さ・清潔さ（グループ・三世代向け）", "BBQができる、駐車場が広い", "各部屋が独立していて2家族でも快適"], "bad": ["目立った不満なし（4つ星1件・短評）"], "action": "現状を維持する（グループ向けの強みを打ち出す）", "quote": "とても広く綺麗で快適に過ごせました！設備も整っていてまた利用させていただきたいです！", "ql": "原文", "issues": {}}, {"key": "D", "name": "フクギ並木の隠れ家（備瀬）", "n": 17, "avg": 4.71, "s5": 13, "s4": 3, "low": 1, "tags": [["写真どおりだった", 4], ["家具やシーツ類が清潔だった", 4], ["記載どおりだった", 4], ["整頓されていた", 3]], "monthly": [{"m": "2026-06", "n": 1, "avg": 5.0}, {"m": "2026-07", "n": 5, "avg": 4.6}, {"m": "2026-08", "n": 3, "avg": 4.33}, {"m": "2026-09", "n": 3, "avg": 4.67}, {"m": "2026-10", "n": 1, "avg": 5.0}, {"m": "2026-11", "n": 4, "avg": 5.0}], "listings": ["フクギ並木に囲まれた静寂の隠れ家！備瀬崎すぐ！美ら海水族館すぐ！（２LK）大人4名＋子供2名に最適！"], "good": ["備瀬のフクギ並木・夕日の立地", "静かでリラックスできる", "ホストの対応が丁寧"], "bad": ["キッチンの小さなアリ", "臭いの指摘（9月）"], "action": "キッチン周りの防虫と、臭いの原因（排水など）を点検する", "quote": "夕方備瀬に散歩に出て、伊江島に沈む夕日を眺めることが出来ました。ロケーション最高です。", "ql": "原文", "issues": {"虫": 1, "臭い": 1}}, {"key": "J", "name": "海洋博公園南門前（2A・2B）", "n": 13, "avg": 4.77, "s5": 11, "s4": 1, "low": 1, "tags": [["家具やシーツ類が清潔だった", 5], ["整頓されていた", 4], ["バスルームがきれいだった", 3], ["キッチンがきれいだった", 3]], "monthly": [{"m": "2026-06", "n": 3, "avg": 4.0}, {"m": "2026-07", "n": 0, "avg": null}, {"m": "2026-08", "n": 3, "avg": 5.0}, {"m": "2026-09", "n": 2, "avg": 5.0}, {"m": "2026-10", "n": 1, "avg": 5.0}, {"m": "2026-11", "n": 4, "avg": 5.0}], "listings": ["【2A】オーシャンビュー！ 海洋博公園南門正面！美ら海水族館徒歩圏！スタバ・レストラン・ショップ隣接", "【2B】海洋博公園南門正面！美ら海水族館徒歩圏内！スタバ・レストラン・ショップ隣接！空港バス停3分", "オーシャンビュー！海洋博公園南門前！美ら海水族館すぐ！スタバ・レストラン隣接 ！2024リフォーム済"], "good": ["美ら海水族館に近い", "リフォーム済みで綺麗、独立した乾燥機", "ベビー用品の事前準備"], "bad": ["設備が古い・臭い（6月・3つ星）", "鍋のフタ・大きめの鍋・物干しがない"], "action": "調理器具と物干しを補充し、臭いの原因を点検する", "quote": "ハイチェア、ベビーベッド、ベビーバスなどを事前に用意してくださり、すごく助かりました。", "ql": "原文", "issues": {"臭い": 1, "清掃・メンテ": 1}}, {"key": "H", "name": "ガラス張り書斎の家", "n": 11, "avg": 4.73, "s5": 9, "s4": 1, "low": 1, "tags": [["家具やシーツ類が清潔だった", 6], ["バスルームがきれいだった", 6], ["キッチンがきれいだった", 5], ["整頓されていた", 4]], "monthly": [{"m": "2026-06", "n": 2, "avg": 5.0}, {"m": "2026-07", "n": 2, "avg": 5.0}, {"m": "2026-08", "n": 2, "avg": 5.0}, {"m": "2026-09", "n": 3, "avg": 4.33}, {"m": "2026-10", "n": 0, "avg": null}, {"m": "2026-11", "n": 2, "avg": 4.5}], "listings": ["屋上絶景｜緑の庭に囲まれたガラス張り書斎｜静寂テラスで長期滞在に最適"], "good": ["大きな窓で開放的、自然の中の隠れ家", "キッチンが充実", "ホストの対応が良い"], "bad": ["想定外の騒音（9月・3つ星）", "シミ・キッチンの散らかり（11月）"], "action": "清掃チェックリストにキッチンとシミを追加し、騒音源を確認する", "quote": "窓が大きく、室内が開放的に感じました。キッチン周りも申し分ないくらい揃っていました。", "ql": "原文", "issues": {"騒音・遮光": 1, "清掃・メンテ": 1}}, {"key": "I", "name": "辺土名のリノベ一軒家", "n": 9, "avg": 4.89, "s5": 8, "s4": 1, "low": 0, "tags": [["家具やシーツ類が清潔だった", 7], ["バスルームがきれいだった", 4], ["キッチンがきれいだった", 4], ["整頓されていた", 3]], "monthly": [{"m": "2026-06", "n": 0, "avg": null}, {"m": "2026-07", "n": 1, "avg": 5.0}, {"m": "2026-08", "n": 0, "avg": null}, {"m": "2026-09", "n": 3, "avg": 5.0}, {"m": "2026-10", "n": 2, "avg": 4.5}, {"m": "2026-11", "n": 3, "avg": 5.0}], "listings": ["海まで徒歩3分｜ファミリー歓迎｜秘密基地ロフト付・辺土名のリノベーション一軒家"], "good": ["清潔・快適", "1階に寝室があり使いやすい", "対応の早さ・価格の手頃さ"], "bad": ["目立った不満なし"], "action": "現状を維持する", "quote": "対応の早さ、丁寧さに安心感を感じました。価格的にもリーズナブルで良かったです。", "ql": "原文", "issues": {}}, {"key": "K", "name": "新築3階建・屋上露天の家", "n": 8, "avg": 4.75, "s5": 6, "s4": 2, "low": 0, "tags": [["バスルームがきれいだった", 2], ["家具やシーツ類が清潔だった", 1], ["整頓されていた", 1], ["キッチンがきれいだった", 1]], "monthly": [{"m": "2026-06", "n": 1, "avg": 5.0}, {"m": "2026-07", "n": 1, "avg": 4.0}, {"m": "2026-08", "n": 4, "avg": 5.0}, {"m": "2026-09", "n": 0, "avg": null}, {"m": "2026-10", "n": 1, "avg": 4.0}, {"m": "2026-11", "n": 1, "avg": 5.0}], "listings": ["海を見下ろす静寂の隠れ家！新築３階建！屋上露天！美ら海水族館すぐ！10名可224㎡"], "good": ["大人数でも広い", "清潔", "3階からの眺め"], "bad": ["目立った不満なし（4つ星2件・短評）"], "action": "現状を維持する", "quote": "家族8人とても広く快適に過ごす事ができました。", "ql": "原文", "issues": {}}, {"key": "L", "name": "コテージ TASUKI", "n": 5, "avg": 5.0, "s5": 5, "s4": 0, "low": 0, "tags": [["キッチンがきれいだった", 4], ["家具やシーツ類が清潔だった", 3], ["整頓されていた", 3], ["バスルームがきれいだった", 3]], "monthly": [{"m": "2026-06", "n": 2, "avg": 5.0}, {"m": "2026-07", "n": 1, "avg": 5.0}, {"m": "2026-08", "n": 2, "avg": 5.0}, {"m": "2026-09", "n": 0, "avg": null}, {"m": "2026-10", "n": 0, "avg": null}, {"m": "2026-11", "n": 0, "avg": null}], "listings": ["【大人12名可】JUNGLIAまで車で15分。星空と静寂に包まれる一棟貸しコテージTASUKI"], "good": ["清潔・防音が完璧", "大型テレビ、手持ち花火OK・バケツの用意"], "bad": ["なし（全件5つ星）"], "action": "現状を維持する", "quote": "台風で2日間待機でしたが、快適なリビングで過ごせました。防音も完璧でした。", "ql": "原文", "issues": {}}, {"key": "M", "name": "ゆいくる処まーす", "n": 4, "avg": 4.75, "s5": 3, "s4": 1, "low": 0, "tags": [["記載どおりだった", 2], ["写真どおりだった", 2], ["整頓されていた", 1], ["見つけやすかった", 1]], "monthly": [{"m": "2026-06", "n": 2, "avg": 5.0}, {"m": "2026-07", "n": 1, "avg": 5.0}, {"m": "2026-08", "n": 0, "avg": null}, {"m": "2026-09", "n": 0, "avg": null}, {"m": "2026-10", "n": 0, "avg": null}, {"m": "2026-11", "n": 1, "avg": 4.0}], "listings": ["＊ゆいくる処まーす＊ 美ら海水族館にほど近い沖縄のセカンドハウス"], "good": ["メッセージ対応がスムーズ", "水族館に近い"], "bad": ["件数が少なく傾向は判断できない"], "action": "—", "quote": "メッセージでのやり取りもスムーズで安心して宿泊することができました。", "ql": "原文", "issues": {}}, {"key": "N", "name": "東海岸の別荘（4寝室）", "n": 3, "avg": 3.0, "s5": 1, "s4": 0, "low": 2, "tags": [["家具やシーツ類が清潔だった", 1], ["整頓されていた", 1], ["記載どおりだった", 1]], "monthly": [{"m": "2026-06", "n": 0, "avg": null}, {"m": "2026-07", "n": 0, "avg": null}, {"m": "2026-08", "n": 1, "avg": 3.0}, {"m": "2026-09", "n": 2, "avg": 3.0}, {"m": "2026-10", "n": 0, "avg": null}, {"m": "2026-11", "n": 0, "avg": null}], "listings": ["沖縄各地へ交通至便！4寝室で14人まで宿泊可！東海岸の静かな別荘でゆったり滞在を！BBQ機材貸出し可"], "good": ["室内のデザイン・寝室の快適さ"], "bad": ["清掃・衛生（カビ臭、食器のカビ、タオルに髪の毛）で途中退去（9月・1つ星）", "門の鍵・Wi-Fiの不具合", "汚れ・メンテナンス不足（8月・3つ星）"], "action": "清掃業者・リネン・キッチン用品を総点検する（最優先）", "quote": "室内空間は素晴らしい！寝室は快眠を約束される空間でした！", "ql": "原文", "issues": {"清掃・メンテ": 2, "入室・道案内・鍵": 1}}, {"key": "O", "name": "美ら海5分の広々Villa", "n": 2, "avg": 4.5, "s5": 1, "s4": 1, "low": 0, "tags": [["写真どおりだった", 2], ["整頓されていた", 1], ["バスルームがきれいだった", 1], ["キッチンがきれいだった", 1]], "monthly": [{"m": "2026-06", "n": 0, "avg": null}, {"m": "2026-07", "n": 2, "avg": 4.5}, {"m": "2026-08", "n": 0, "avg": null}, {"m": "2026-09", "n": 0, "avg": null}, {"m": "2026-10", "n": 0, "avg": null}, {"m": "2026-11", "n": 0, "avg": null}], "listings": ["美ら海水族館まで車で約5分。自宅のように寛げる広々Villa。優雅な沖縄時間をお過ごしください。"], "good": ["水族館に近い、木の香り"], "bad": ["件数が少ない"], "action": "—", "quote": "水族館にとても近く、とても清潔で、木の香りがしました。", "ql": "英語から翻訳", "issues": {}}, {"key": "P", "name": "「あいの里」舞台の家", "n": 2, "avg": 5.0, "s5": 2, "s4": 0, "low": 0, "tags": [["バスルームがきれいだった", 1], ["写真どおりだった", 1], ["チェックイン時間が柔軟だった", 1], ["常に返答があった", 1]], "monthly": [{"m": "2026-06", "n": 0, "avg": null}, {"m": "2026-07", "n": 0, "avg": null}, {"m": "2026-08", "n": 1, "avg": 5.0}, {"m": "2026-09", "n": 0, "avg": null}, {"m": "2026-10", "n": 0, "avg": null}, {"m": "2026-11", "n": 1, "avg": 5.0}], "listings": ["ドラマ「あいの里」の舞台でゆーったり過ごす島時間 。沖縄の特別な休日を満喫"], "good": ["番組ファンの来訪", "専用の庭が子連れに最適"], "bad": ["件数が少ない"], "action": "—", "quote": "専有のお庭に直結のコンパクトなお部屋は、子供連れの旅行に最適でした。", "ql": "原文", "issues": {}}], "alltags": [["家具やシーツ類が清潔だった", 81], ["バスルームがきれいだった", 73], ["キッチンがきれいだった", 62], ["整頓されていた", 61], ["写真どおりだった", 44], ["記載どおりだった", 31], ["ホストの返答が早かった", 25], ["簡単に入室できた", 21]], "issues": ["清掃・メンテ", "臭い", "虫", "入室・道案内・鍵", "騒音・遮光", "立地・周辺"]};
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const pct = (a,b) => Math.round(a/b*100);
+const mlabel = m => (+m.slice(5)) + '月';
+const o = D.overall;
+
+let h = `
+<h1>施設別レビュー分析</h1>
+<p class="sub">対象：2026年6月〜11月にチェックインした宿泊のゲストレビュー（Airbnb）</p>
+<p class="note">出典：Airbnbから届いたレビュー通知メール。ゲスト名は載せていません。引用は短く抜粋し、外国語のレビューは日本語に翻訳しています。</p>
+<div class="kpis">
+  <div class="card kpi"><div class="v">${o.n}</div><div class="l">レビュー件数</div></div>
+  <div class="card kpi"><div class="v">${o.avg.toFixed(2)}</div><div class="l">平均評価（5点満点）</div></div>
+  <div class="card kpi"><div class="v">${pct(o.s5,o.n)}%</div><div class="l">5つ星の割合（${o.s5}件）</div></div>
+  <div class="card kpi"><div class="v">${o.low}</div><div class="l">3つ星以下の件数</div></div>
+  <div class="card kpi"><div class="v">${o.facilities}</div><div class="l">施設数</div></div>
+</div>
+
+<h2>まず対応したいこと</h2>
+<div class="card alert" style="margin-top:12px">
+  <h3>低評価が集中している2施設</h3>
+  <ul>
+    <li><b>東海岸の別荘（4寝室）</b>：平均3.0。カビ臭・食器のカビ・タオルの髪の毛でゲストが途中退去した（1つ星）。鍵とWi-Fiの不具合もあった。→ 清掃業者・リネン・キッチン用品を総点検する。</li>
+    <li><b>丘の上のプライベートヴィラ（本部）</b>：平均4.56（件数の多い施設で最も低い）。ナビが未舗装の山道を案内する、鍵・入室手順のトラブル、夜間の音・虫。→ 舗装路ルートの地図案内、鍵の手順、防音を見直す。</li>
+  </ul>
+  <h3 style="margin-top:12px">施設をまたいで多い指摘</h3>
+  <ul>
+    <li><b>入室・道案内・鍵</b>（瀬底・本部・東海岸）：写真付きのアクセス案内に統一する。</li>
+    <li><b>臭い・虫</b>（6施設）：北部の古民家・自然立地に共通。防虫・換気の定期作業を清掃の手順に組み込む。</li>
+  </ul>
+</div>
+
+<h2>施設ごとの比較</h2>
+<p class="sub">平均評価の高い順。● が平均評価（3.0〜5.0の目盛り）、棒がレビュー件数。件数が5件未満の施設は参考値です。</p>
+<div class="card" style="margin-top:12px;overflow-x:auto">
+<table class="rank"><thead><tr><th>施設</th><th style="width:34%">平均評価</th><th class="num">件数</th><th style="width:16%"></th><th class="num">5つ星</th><th class="num">3つ星以下</th></tr></thead><tbody id="rankbody"></tbody></table>
+</div>
+
+<h2>月別の推移（全施設）</h2>
+<div class="grid2" style="margin-top:12px">
+  <div class="card"><div class="sub" style="font-weight:600">平均評価</div><div id="mAvg"></div></div>
+  <div class="card"><div class="sub" style="font-weight:600">レビュー件数</div><div id="mCnt"></div></div>
+</div>
+<p class="note">8月が最も低く（4.67）、10〜11月は回復しました（11月は4.94）。夏の虫・臭い・繁忙期の清掃品質が下げた要因とみられます。</p>
+
+<h2>指摘の多いテーマ × 施設</h2>
+<p class="sub">4つ星以下のレビュー本文と、Airbnbの「改善点」に挙がった内容を、テーマ別に件数で数えました。色が濃いほど多い。</p>
+<div class="card" style="margin-top:12px;overflow-x:auto"><table class="heat" id="heat"></table>
+<div class="legend" style="margin-top:10px">件数：<span><i style="background:var(--seq-0)"></i>0</span><span><i style="background:var(--seq-1)"></i>1</span><span><i style="background:var(--seq-2)"></i>2</span><span><i style="background:var(--seq-3)"></i>3</span><span><i style="background:var(--seq-4)"></i>4以上</span></div></div>
+
+<h2>ゲストに褒められている点（全施設）</h2>
+<p class="sub">レビューの「特に感謝していること」に選ばれた項目の件数です（メールに表示された分のみ）。</p>
+<div class="card" style="margin-top:12px"><div id="tagbars"></div></div>
+
+<h2>施設別カード</h2>
+<div class="legend"><span><i style="background:var(--s5)"></i>5つ星</span><span><i style="background:var(--s4)"></i>4つ星</span><span><i style="background:var(--slow)"></i>3つ星以下</span></div>
+<div class="facs" id="facs"></div>
+
+<footer>
+<p>集計方法：Airbnbのレビュー投稿通知メール（「〇〇さんが△つ星のレビューを投稿しました」）から、2026年6〜11月チェックイン分の${o.n}件を集計。リスティング名が途中で変わった施設は1つにまとめています（各カードの「対象リスティング」を参照）。</p>
+<p>制約：項目別の評価（清潔さ・正確さなど）はメールに含まれないため、総合評価と本文のみで分析しています。長いレビューは一部が省略されています。</p>
+</footer>`;
+$('#app').innerHTML = h;
+
+// ---- tooltip
+const tip = $('#tip');
+document.addEventListener('mousemove', e => {
+  const t = e.target.closest('[data-tip]');
+  if (!t) { tip.style.display = 'none'; return; }
+  tip.innerHTML = t.dataset.tip; tip.style.display = 'block';
+  const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + 'px'; tip.style.top = (e.clientY + 14) + 'px';
+});
+
+// ---- ranking
+const fac = [...D.fac].sort((a,b) => b.avg - a.avg || b.n - a.n);
+const maxN = Math.max(...fac.map(f => f.n));
+$('#rankbody').innerHTML = fac.map(f => {
+  const x = (f.avg - 3) / 2 * 100;
+  const low = f.avg < 4.6;
+  const t = `${esc(f.name)}<br>平均 ${f.avg.toFixed(2)}／${f.n}件／5つ星 ${f.s5}件`;
+  return `<tr class="hit" data-tip="${esc(t)}">
+    <td class="fname">${esc(f.name)}${f.n < 5 ? '<span class="small-n">参考</span>' : ''}</td>
+    <td style="padding-right:24px"><svg width="100%" height="20" viewBox="0 0 100 20" preserveAspectRatio="none" style="overflow:visible">
+      <line x1="0" x2="100" y1="10" y2="10" stroke="var(--hair)" stroke-width="1" vector-effect="non-scaling-stroke"/>
+      <line x1="50" x2="50" y1="5" y2="15" stroke="var(--hair)" stroke-width="1" vector-effect="non-scaling-stroke"/>
+      </svg><div style="position:relative;margin-top:-20px;height:20px"><span style="position:absolute;left:calc(${x}% - 6px);top:4px;width:12px;height:12px;border-radius:50%;background:${low ? 'var(--crit)' : 'var(--series-1)'};box-shadow:0 0 0 2px var(--surface-1)"></span><span style="position:absolute;right:calc(${100-x}% + 10px);top:0;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums">${f.avg.toFixed(2)}</span></div></td>
+    <td class="num">${f.n}</td>
+    <td><div style="height:8px;width:${f.n / maxN * 100}%;background:var(--series-1);border-radius:0 4px 4px 0;opacity:.55"></div></td>
+    <td class="num">${pct(f.s5, f.n)}%</td>
+    <td class="num" style="${f.low ? 'color:var(--crit);font-weight:600' : 'color:var(--text-tertiary)'}">${f.low}</td></tr>`;
+}).join('') + `<tr><td></td><td style="font-size:11px;color:var(--text-tertiary);display:flex;justify-content:space-between"><span>3.0</span><span>4.0</span><span>5.0</span></td><td colspan="4"></td></tr>`;
+
+// ---- monthly charts (SVG)
+function lineChart(el, pts, {min, max, fmt, ticks}) {
+  const W = 460, H = 180, L = 36, R = 16, T = 14, B = 26;
+  const xs = i => L + i * (W - L - R) / (pts.length - 1);
+  const ys = v => T + (1 - (v - min) / (max - min)) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="月別平均評価">`;
+  ticks.forEach(t => s += `<line x1="${L}" x2="${W-R}" y1="${ys(t)}" y2="${ys(t)}" stroke="var(--hair)"/><text x="${L-6}" y="${ys(t)+4}" text-anchor="end">${fmt(t)}</text>`);
+  s += `<polyline fill="none" stroke="var(--series-1)" stroke-width="2" points="${pts.map((p,i) => xs(i)+','+ys(p.avg)).join(' ')}"/>`;
+  pts.forEach((p,i) => {
+    s += `<text x="${xs(i)}" y="${H-6}" text-anchor="middle">${mlabel(p.m)}</text>`;
+    s += `<circle cx="${xs(i)}" cy="${ys(p.avg)}" r="4.5" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/>`;
+    s += `<rect class="hit" x="${xs(i)-30}" y="${T}" width="60" height="${H-T-B}" fill="transparent" data-tip="${mlabel(p.m)}：平均 ${p.avg.toFixed(2)}（${p.n}件）"/>`;
+  });
+  const lo = pts.reduce((a,b) => a.avg < b.avg ? a : b), last = pts[pts.length-1];
+  [lo, last].forEach(p => { const i = pts.indexOf(p); s += `<text x="${xs(i)}" y="${ys(p.avg)-10}" text-anchor="middle" style="fill:var(--text-primary);font-weight:600">${p.avg.toFixed(2)}</text>`; });
+  el.innerHTML = s + '</svg>';
+}
+function barChart(el, pts) {
+  const W = 460, H = 180, L = 36, R = 16, T = 14, B = 26, max = 50;
+  const bw = (W - L - R) / pts.length;
+  const ys = v => T + (1 - v / max) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="月別レビュー件数">`;
+  [0,25,50].forEach(t => s += `<line x1="${L}" x2="${W-R}" y1="${ys(t)}" y2="${ys(t)}" stroke="var(--hair)"/><text x="${L-6}" y="${ys(t)+4}" text-anchor="end">${t}</text>`);
+  pts.forEach((p,i) => {
+    const x = L + i*bw + bw*0.25, w = bw*0.5, y = ys(p.n), hh = ys(0) - y;
+    s += `<path d="M${x},${ys(0)} V${y+4} Q${x},${y} ${x+4},${y} H${x+w-4} Q${x+w},${y} ${x+w},${y+4} V${ys(0)} Z" fill="var(--series-1)"/>`;
+    s += `<text x="${x+w/2}" y="${y-5}" text-anchor="middle" style="fill:var(--text-primary)">${p.n}</text>`;
+    s += `<text x="${x+w/2}" y="${H-6}" text-anchor="middle">${mlabel(p.m)}</text>`;
+    s += `<rect class="hit" x="${L+i*bw}" y="${T}" width="${bw}" height="${H-T-B}" fill="transparent" data-tip="${mlabel(p.m)}：${p.n}件（5つ星 ${p.s5}件）"/>`;
+  });
+  el.innerHTML = s + '</svg>';
+}
+lineChart($('#mAvg'), D.monthly, {min: 4.5, max: 5.0, ticks: [4.5, 4.75, 5.0], fmt: v => v.toFixed(2)});
+barChart($('#mCnt'), D.monthly);
+
+// ---- heatmap
+const hf = D.fac.filter(f => f.n >= 5 || Object.keys(f.issues).length);
+const lvl = v => v === 0 ? 0 : v >= 4 ? 4 : v;
+$('#heat').innerHTML = `<thead><tr><th>施設</th>${D.issues.map(i => `<th style="text-align:center">${i}</th>`).join('')}</tr></thead><tbody>` +
+  hf.map(f => `<tr><td class="fname">${esc(f.name)}</td>${D.issues.map(i => { const v = f.issues[i] || 0;
+    return `<td class="c hit" style="background:var(--seq-${lvl(v)});${lvl(v) >= 3 ? 'color:#fff;font-weight:600' : ''}" data-tip="${esc(f.name)}：${i} ${v}件">${v || ''}</td>`; }).join('')}</tr>`).join('') + '</tbody>';
+
+// ---- praise tags
+const tmax = D.alltags[0][1];
+$('#tagbars').innerHTML = D.alltags.map(([t,n]) => `<div class="hit" style="display:grid;grid-template-columns:minmax(140px,240px) 1fr 40px;gap:10px;align-items:center;margin:6px 0;font-size:13px" data-tip="${esc(t)}：${n}件">
+  <span>${esc(t)}</span><div style="height:10px;width:${n/tmax*100}%;background:var(--series-1);border-radius:0 4px 4px 0"></div><span style="font-variant-numeric:tabular-nums;text-align:right">${n}</span></div>`).join('');
+
+// ---- facility cards
+$('#facs').innerHTML = D.fac.map(f => {
+  const prio = f.key === 'N' || f.key === 'C';
+  const seg = [[f.s5,'var(--s5)','5つ星'],[f.s4,'var(--s4)','4つ星'],[f.low,'var(--slow)','3つ星以下']].filter(s => s[0]);
+  return `<div class="card fac">
+    <h3>${esc(f.name)}${prio ? '<span class="prio">最優先</span>' : ''}</h3>
+    <div class="meta"><span class="avg">${f.avg.toFixed(2)}</span><span class="note">${f.n}件${f.n < 5 ? '（参考値）' : ''}・5つ星 ${pct(f.s5,f.n)}%</span></div>
+    <div class="stackbar">${seg.map(s => `<div class="hit" style="flex:${s[0]};background:${s[1]}" data-tip="${s[2]}：${s[0]}件"></div>`).join('')}</div>
+    <h4>褒められている点</h4><ul>${f.good.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    <h4>改善点</h4><ul>${f.bad.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    ${f.tags.length ? `<h4>「特に感謝していること」上位</h4><div class="tags">${f.tags.map(([t,n]) => `<span class="tag">${esc(t)} ${n}</span>`).join('')}</div>` : ''}
+    <div class="act"><b>次のアクション</b>${esc(f.action)}</div>
+    <blockquote>「${esc(f.quote)}」<span>ゲストのレビューより（${esc(f.ql)}）</span></blockquote>
+    <details><summary>対象リスティング（${f.listings.length}件の名称）</summary><ul>${f.listings.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>
+  </div>`;
+}).join('');
+</script>
+</body>
+</html>
