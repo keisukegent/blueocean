@@ -3,13 +3,16 @@ import { isDemo } from "@/lib/env";
 import { createUserClient } from "@/lib/supabase/server";
 import { RoomRow, SyncForm, UploadForm } from "./forms";
 
+// The Beds24 sync action runs from this page; give it up to 5 minutes.
+export const maxDuration = 300;
+
 export default async function DataPage() {
   const demo = isDemo();
   const ds = await getDataset();
-  let runs: { id: number; kind: string; started_at: string; ok: boolean | null; message: string | null }[] = [];
+  let runs: { id: number; kind: string; started_at: string; ok: boolean | null; finished_at: string | null; message: string | null }[] = [];
   if (!demo) {
     const supabase = await createUserClient();
-    const { data } = await supabase.from("sync_runs").select("id,kind,started_at,ok,message").order("started_at", { ascending: false }).limit(10);
+    const { data } = await supabase.from("sync_runs").select("id,kind,started_at,finished_at,ok,message").order("started_at", { ascending: false }).limit(10);
     runs = data ?? [];
   }
   const firstStay = ds.bookings.reduce<string | null>((a, b) => (!a || b.checkIn < a ? b.checkIn : a), null);
@@ -45,7 +48,7 @@ export default async function DataPage() {
               {runs.map((r) => (
                 <li key={r.id} className="flex gap-2">
                   <span className="text-muted">{new Date(r.started_at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}</span>
-                  <span className={r.ok ? "text-good" : r.ok === false ? "text-bad" : "text-muted"}>{r.ok ? "成功" : r.ok === false ? "失敗" : "実行中"}</span>
+                  <span className={r.ok ? "text-good" : r.ok === false ? "text-bad" : "text-muted"}>{r.ok ? "成功" : r.ok === false ? "失敗" : r.finished_at ? "途中まで" : "実行中"}</span>
                   <span className="min-w-0 truncate">{r.message ?? r.kind}</span>
                 </li>
               ))}
