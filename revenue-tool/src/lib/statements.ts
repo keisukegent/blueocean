@@ -208,6 +208,10 @@ export function statementsToCsv(list: Statement[]): string {
   ].join("\n") + "\n";
 }
 
+/** One draft per year (later files win), oldest first. */
+export const mergeDrafts = (list: Statement[]): Statement[] =>
+  [...new Map(list.map((d) => [d.fy, d])).values()].sort((a, b) => a.fy - b.fy);
+
 export function statementsFromCsv(text: string, source?: string): Statement[] {
   const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim()).map((l) => l.split(",").map((c) => c.trim()));
   if (lines.length < 2) return [];

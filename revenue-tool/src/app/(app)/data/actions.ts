@@ -6,6 +6,7 @@ import { readReport5File } from "@/lib/import/report5";
 import { GROUP_ORDER, type BankGroup } from "@/lib/finance";
 import { createAdminClient, createUserClient, currentMember } from "@/lib/supabase/server";
 import { importReport5, syncBeds24 } from "@/lib/sync/jobs";
+import { UPLOAD_MAX_BYTES } from "@/lib/upload";
 
 export type ActionState = { ok: boolean; message: string } | null;
 
@@ -71,16 +72,16 @@ export async function updateRoom(_: ActionState, form: FormData): Promise<Action
   return { ok: true, message: "保存しました" };
 }
 
-const BANK_MAX_BYTES = 4 * 1024 * 1024; // Vercel accepts request bodies up to 4.5MB
-
 export async function uploadBank(_: ActionState, form: FormData): Promise<ActionState> {
   const files = form.getAll("files").filter((f): f is File => f instanceof File && f.size > 0);
   if (files.length === 0) return { ok: false, message: "ファイルを選んでください" };
   if (!isDemo() && !(await currentMember())) return { ok: false, message: "利用者として登録されていません" };
   const lines: string[] = [];
+  let current = "";
   try {
     for (const f of files) {
-      if (f.size > BANK_MAX_BYTES) {
+      current = f.name;
+      if (f.size > UPLOAD_MAX_BYTES) {
         lines.push(`${f.name}: 4MBを超えるため読み込めません（年度ごとのファイルに分けてください）`);
         continue;
       }
@@ -110,7 +111,7 @@ export async function uploadBank(_: ActionState, form: FormData): Promise<Action
       lines.push(`${f.name}: ${records.length}行を取り込みました`, ...sheetNotes);
     }
   } catch (e) {
-    return { ok: false, message: [...lines, `エラー: ${e instanceof Error ? e.message : e}`].join("\n") };
+    return { ok: false, message: [...lines, `${current}: 取り込めませんでした（${e instanceof Error ? e.message : e}）`].join("\n") };
   }
   revalidatePath("/", "layout");
   return { ok: true, message: lines.join("\n") };
