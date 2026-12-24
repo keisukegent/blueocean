@@ -42,7 +42,7 @@ export async function runBeds24Sync(_: ActionState, form: FormData): Promise<Act
   try {
     const stats = await syncBeds24(createAdminClient(), serverSecret("BEDS24_REFRESH_TOKEN"), { full: form.get("full") === "on" });
     revalidatePath("/", "layout");
-    return { ok: true, message: `同期しました（${stats.mode}：施設${stats.rooms}・予約${stats.bookings}件・料金${stats.prices}日分）` };
+    return { ok: stats.done, message: stats.message };
   } catch (e) {
     return { ok: false, message: `同期に失敗しました: ${e instanceof Error ? e.message : e}` };
   }

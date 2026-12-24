@@ -35,15 +35,81 @@ export interface CalendarDay {
 }
 
 type Json = Record<string, unknown>;
+type QueryValue = string | number | boolean | undefined | (string | number)[];
+
+/**
+ * Beds24 allows a fixed number of "credits" per account per 5 minutes; each request costs some.
+ * Thrown when the allowance is used up and waiting for it to refill would pass the caller's deadline.
+ */
+export class Beds24RateLimitError extends Error {
+  constructor(public resetsInSec: number) {
+    super(`Beds24 の利用回数の上限に達しました（約${Math.ceil(resetsInSec / 60)}分で回復します）`);
+    this.name = "Beds24RateLimitError";
+  }
+}
+
+export interface Beds24ClientOptions {
+  fetchImpl?: typeof fetch;
+  /** Epoch ms after which the client stops waiting for the allowance and throws Beds24RateLimitError. */
+  deadline?: number;
+  /** Credits to keep in reserve before pausing. */
+  reserve?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
 
 export class Beds24Client {
   private token: string | null = null;
+  private fetchImpl: typeof fetch;
+  private remaining: number | null = null;
+  private resetsAt = 0;
+  private opts: Required<Omit<Beds24ClientOptions, "fetchImpl">>;
 
-  constructor(private refreshToken: string, private fetchImpl: typeof fetch = fetch) {}
+  constructor(private refreshToken: string, options: Beds24ClientOptions | typeof fetch = {}) {
+    const o = typeof options === "function" ? { fetchImpl: options } : options;
+    this.fetchImpl = o.fetchImpl ?? fetch;
+    this.opts = {
+      deadline: o.deadline ?? Infinity,
+      reserve: o.reserve ?? 3,
+      now: o.now ?? Date.now,
+      sleep: o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+    };
+  }
+
+  /** Credits left in the current 5-minute window, if Beds24 has told us. */
+  get creditsRemaining() {
+    return this.remaining;
+  }
+
+  private readLimits(res: Response) {
+    const left = Number(res.headers.get("x-five-min-limit-remaining"));
+    const resets = Number(res.headers.get("x-five-min-limit-resets-in"));
+    if (res.headers.has("x-five-min-limit-remaining") && Number.isFinite(left)) this.remaining = left;
+    if (res.headers.has("x-five-min-limit-resets-in") && Number.isFinite(resets)) this.resetsAt = this.opts.now() + resets * 1000;
+  }
+
+  /** Wait for the allowance to refill, or throw if that would pass the deadline. */
+  private async waitForCredits(force = false) {
+    if (!force && (this.remaining == null || this.remaining > this.opts.reserve)) return;
+    const waitMs = Math.max(this.resetsAt - this.opts.now(), force ? 30_000 : 0) + 1000;
+    if (this.opts.now() + waitMs > this.opts.deadline) throw new Beds24RateLimitError(waitMs / 1000);
+    await this.opts.sleep(waitMs);
+    this.remaining = null;
+  }
+
+  private async send(url: URL | string, init: RequestInit): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      await this.waitForCredits();
+      const res = await this.fetchImpl(url, init);
+      this.readLimits(res);
+      if (res.status !== 429 || attempt >= 2) return res;
+      await this.waitForCredits(true);
+    }
+  }
 
   private async accessToken(): Promise<string> {
     if (this.token) return this.token;
-    const res = await this.fetchImpl(`${BASE}/authentication/token`, { headers: { refreshToken: this.refreshToken } });
+    const res = await this.send(`${BASE}/authentication/token`, { headers: { refreshToken: this.refreshToken } });
     const body = (await res.json().catch(() => ({}))) as Json;
     if (!res.ok || typeof body.token !== "string") {
       throw new Error(`Beds24 認証に失敗しました (${res.status}): ${JSON.stringify(body).slice(0, 200)}`);
@@ -52,15 +118,21 @@ export class Beds24Client {
     return this.token;
   }
 
-  async request(path: string, init: { method?: string; query?: Record<string, string | number | boolean | undefined>; body?: unknown } = {}): Promise<Json> {
+  async request(path: string, init: { method?: string; query?: Record<string, QueryValue>; body?: unknown } = {}): Promise<Json> {
     const url = new URL(BASE + path);
-    for (const [k, v] of Object.entries(init.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
-    const res = await this.fetchImpl(url, {
+    for (const [k, v] of Object.entries(init.query ?? {})) {
+      if (v === undefined) continue;
+      if (Array.isArray(v)) for (const x of v) url.searchParams.append(k, String(x));
+      else url.searchParams.set(k, String(v));
+    }
+    const token = await this.accessToken();
+    const res = await this.send(url, {
       method: init.method ?? "GET",
-      headers: { token: await this.accessToken(), "Content-Type": "application/json", accept: "application/json" },
+      headers: { token, "Content-Type": "application/json", accept: "application/json" },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
     });
     const body = (await res.json().catch(() => ({}))) as Json;
+    if (res.status === 429) throw new Beds24RateLimitError(Math.max(0, this.resetsAt - this.opts.now()) / 1000);
     if (!res.ok || body.success === false) {
       throw new Error(`Beds24 ${init.method ?? "GET"} ${path} 失敗 (${res.status}): ${JSON.stringify(body).slice(0, 300)}`);
     }
@@ -68,7 +140,7 @@ export class Beds24Client {
   }
 
   /** GET with Beds24's page-based pagination. */
-  private async getAllPages(path: string, query: Record<string, string | number | boolean | undefined>): Promise<Json[]> {
+  private async getAllPages(path: string, query: Record<string, QueryValue>): Promise<Json[]> {
     const out: Json[] = [];
     for (let page = 1; page <= 500; page++) {
       const body = await this.request(path, { query: { ...query, page } });
@@ -110,12 +182,13 @@ export class Beds24Client {
     }));
   }
 
-  /** Daily prices/availability. Beds24 returns ranges ({from,to}); they are expanded per day. */
+  /** Daily prices/availability. Beds24 returns ranges ({from,to}); they are expanded per day. Rooms are asked for 10 at a time. */
   async calendar(roomIds: number[], startDate: string, endDate: string): Promise<CalendarDay[]> {
     const out: CalendarDay[] = [];
-    for (const roomId of roomIds) {
+    for (let i = 0; i < roomIds.length; i += 10) {
+      const batch = roomIds.slice(i, i + 10);
       const rows = await this.getAllPages("/inventory/rooms/calendar", {
-        roomId, startDate, endDate, includePrices: true, includeNumAvail: true,
+        roomId: batch, startDate, endDate, includePrices: true, includeNumAvail: true,
       });
       for (const r of rows) {
         for (const c of (r.calendar as Json[] | undefined) ?? []) {
@@ -124,7 +197,7 @@ export class Beds24Client {
           for (let d = from; d && d <= to; d = nextDay(d)) {
             if (d < startDate || d > endDate) continue;
             out.push({
-              roomId: Number(r.roomId ?? roomId),
+              roomId: Number(r.roomId ?? batch[0]),
               date: d,
               price: c.price1 == null ? null : Number(c.price1),
               numAvail: c.numAvail == null ? null : Number(c.numAvail),

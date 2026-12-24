@@ -5,7 +5,7 @@ const YEAR_COLORS = ["#b9cdd6", "#5e97ae", "#0a5c7a"];
 
 export function TrendChart({ years }: { years: { year: string; values: (number | null)[] }[] }) {
   const W = 800, H = 220;
-  const max = Math.max(1, ...years.flatMap((y) => y.values.filter((v): v is number => v != null)));
+  const max = Math.max(1_000_000, ...years.flatMap((y) => y.values.filter((v): v is number => v != null)));
   const step = niceStep(max / 3);
   const top = Math.ceil(max / step) * step;
   const x = (i: number) => (i * W) / 11;

@@ -1,6 +1,6 @@
 // Import / sync jobs. Run on the server with the admin (service role) client.
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { Beds24Client, mapBeds24Status } from "../beds24";
+import { Beds24Client, Beds24RateLimitError, mapBeds24Status } from "../beds24";
 import { addDays, todayJST } from "../dates";
 import type { ParsedBooking } from "../import/report5";
 
@@ -100,67 +100,161 @@ export async function importReport5(db: SupabaseClient, bookings: ParsedBooking[
   }
 }
 
-export async function syncBeds24(db: SupabaseClient, refreshToken: string, opts: { full?: boolean; priceDays?: number } = {}) {
+type Cursor = { phase: "bookings"; from: string } | { phase: "calendar" };
+type ChainState = { resume?: Cursor; chainStartedAt?: string; since?: string; done?: boolean };
+
+const WINDOW_DAYS = 90;
+
+export interface Beds24SyncStats {
+  rooms: number;
+  bookings: number;
+  prices: number;
+  mode: "全件" | "差分";
+  done: boolean;
+  /** For an unfinished full sync: the arrival date reading will continue from. */
+  resumeFrom?: string;
+  message: string;
+}
+
+/**
+ * Sync rooms, bookings and the next ~180 days of prices from Beds24.
+ *
+ * A full sync reads bookings in 90-day windows of arrival date and saves each window as it goes.
+ * Beds24 limits how many requests an account can make per 5 minutes; when that runs out, or the
+ * time budget is nearly used, the run stops and records where it got to. The next run (the button
+ * again, or the daily cron) continues from there. Once a full sync has finished, later runs only
+ * read bookings changed since the previous complete sync.
+ */
+export async function syncBeds24(
+  db: SupabaseClient,
+  refreshToken: string,
+  opts: { full?: boolean; priceDays?: number; budgetMs?: number; client?: Beds24Client; now?: () => number } = {},
+): Promise<Beds24SyncStats> {
+  const now = opts.now ?? Date.now;
+  const startedMs = now();
+  const deadline = startedMs + (opts.budgetMs ?? 240_000);
   const run = await startRun(db, "beds24");
   const today = todayJST();
+  let saved = 0;
+  let prices = 0;
+  let roomsCount = 0;
+  let state: ChainState = {};
+  let mode: Beds24SyncStats["mode"] = "差分";
+  // Where a full sync has got to; null while reading changes only (a stopped incremental run is simply redone).
+  let cursor: Cursor | null = null;
+
+  const finish = async (done: boolean, message: string) => {
+    const stats: ChainState & Record<string, unknown> = {
+      rooms: roomsCount, bookings: saved, prices, mode, done,
+      resume: done ? undefined : cursor ?? undefined,
+      chainStartedAt: state.chainStartedAt,
+      since: done ? (mode === "全件" ? state.chainStartedAt : new Date(startedMs).toISOString()) : undefined,
+    };
+    // ok=null with finished_at set means "stopped part way; run again to continue".
+    await db.from("sync_runs").update({ finished_at: new Date().toISOString(), ok: done ? true : null, message, stats }).eq("id", run);
+    return {
+      rooms: roomsCount, bookings: saved, prices, mode, done, message,
+      resumeFrom: !done && cursor?.phase === "bookings" ? cursor.from : undefined,
+    };
+  };
+
   try {
-    const client = new Beds24Client(refreshToken);
+    const client = opts.client ?? new Beds24Client(refreshToken, { deadline });
     const b24rooms = await client.rooms();
+    roomsCount = b24rooms.length;
     const rooms = await ensureRooms(
       db,
       b24rooms.map((r) => ({ property: r.propertyName, room: r.name, beds24RoomId: r.id, beds24PropertyId: r.propertyId })),
     );
 
-    const { data: last } = await db.from("sync_runs").select("started_at")
-      .eq("kind", "beds24").eq("ok", true).order("started_at", { ascending: false }).limit(1);
-    const since = last?.[0]?.started_at as string | undefined;
-    const query = opts.full || !since
-      ? { arrivalFrom: addDays(today, -365 * 3 - 400), arrivalTo: addDays(today, 730) }
-      : { modifiedFrom: new Date(new Date(since).getTime() - 86400000).toISOString() };
-    const bookings = await client.bookings(query);
-    const rows = bookings
-      .filter((b) => rooms.byBeds24.has(b.roomId) && b.arrival && b.departure > b.arrival)
-      .map((b) => {
-        const s = mapBeds24Status(b.status);
-        return {
-          source: "beds24",
-          external_ref: String(b.id),
-          room_id: rooms.byBeds24.get(b.roomId)!,
-          status: s.status,
-          check_in: b.arrival,
-          check_out: b.departure,
-          adults: b.numAdult,
-          children: b.numChild,
-          price: b.price,
-          fee: b.commission,
-          channel: b.channel,
-          booked_at: b.bookingTime,
-          is_block: s.block || (b.price === 0 && BLOCK_SITES.some((x) => b.channel.toLowerCase().includes(x))),
-        };
-      });
-    await chunked(rows, 500, async (part) => {
-      const { error } = await db.from("bookings").upsert(part, { onConflict: "source,external_ref,room_id" });
-      if (error) throw new Error(`bookings: ${error.message}`);
-    });
+    // Where did earlier runs get to?
+    const { data: prev } = await db.from("sync_runs").select("started_at,ok,stats")
+      .eq("kind", "beds24").neq("id", run).not("finished_at", "is", null)
+      .order("started_at", { ascending: false }).limit(20);
+    const lastComplete = prev?.find((r) => r.ok === true);
+    const latest = prev?.[0];
+    const unfinished = latest && latest.ok !== true ? (latest.stats as ChainState | null) : null;
+    const since = (lastComplete?.stats as ChainState | null)?.since ?? (lastComplete?.started_at as string | undefined);
 
-    const end = addDays(today, opts.priceDays ?? 180);
-    const cal = await client.calendar([...rooms.byBeds24.keys()], today, end);
-    const priceRows = cal.map((c) => ({
-      room_id: rooms.byBeds24.get(c.roomId)!,
-      date: c.date,
-      price: c.price,
-      available: c.numAvail == null ? null : c.numAvail > 0,
-      synced_at: new Date().toISOString(),
-    })).filter((r) => r.room_id);
-    await chunked(priceRows, 1000, async (part) => {
-      const { error } = await db.from("room_prices").upsert(part, { onConflict: "room_id,date" });
-      if (error) throw new Error(`room_prices: ${error.message}`);
-    });
-    const stats = { rooms: b24rooms.length, bookings: rows.length, prices: priceRows.length, mode: "modifiedFrom" in query ? "差分" : "全件" };
-    await finishRun(db, run, true, `Beds24同期 完了（予約${rows.length}件・料金${priceRows.length}日分）`, stats);
-    return stats;
+    const save = async (bookings: Awaited<ReturnType<Beds24Client["bookings"]>>) => {
+      const rows = bookings
+        .filter((b) => rooms.byBeds24.has(b.roomId) && b.arrival && b.departure > b.arrival)
+        .map((b) => {
+          const s = mapBeds24Status(b.status);
+          return {
+            source: "beds24",
+            external_ref: String(b.id),
+            room_id: rooms.byBeds24.get(b.roomId)!,
+            status: s.status,
+            check_in: b.arrival,
+            check_out: b.departure,
+            adults: b.numAdult,
+            children: b.numChild,
+            price: b.price,
+            fee: b.commission,
+            channel: b.channel,
+            booked_at: b.bookingTime,
+            is_block: s.block || (b.price === 0 && BLOCK_SITES.some((x) => b.channel.toLowerCase().includes(x))),
+          };
+        });
+      await chunked(rows, 500, async (part) => {
+        const { error } = await db.from("bookings").upsert(part, { onConflict: "source,external_ref,room_id" });
+        if (error) throw new Error(`bookings: ${error.message}`);
+      });
+      saved += rows.length;
+    };
+
+    if (unfinished?.resume && !opts.full) {
+      mode = "全件";
+      state = { chainStartedAt: unfinished.chainStartedAt };
+      cursor = unfinished.resume;
+    } else if (opts.full || !since) {
+      mode = "全件";
+      state = { chainStartedAt: new Date(startedMs).toISOString() };
+      cursor = { phase: "bookings", from: addDays(today, -365 * 3 - 400) };
+    } else {
+      state = {};
+    }
+
+    const last = addDays(today, 730);
+    try {
+      if (!cursor && since) {
+        await save(await client.bookings({ modifiedFrom: new Date(new Date(since).getTime() - 86400000).toISOString() }));
+      }
+      while (cursor?.phase === "bookings") {
+        // Leave a minute for the price calendar and for saving.
+        if (now() > deadline - 60_000) {
+          return await finish(false, `途中まで読み込みました（到着日 ${cursor.from} より前まで・予約${saved}件）。もう一度「同期」を押すと続きから読み込みます`);
+        }
+        const to = addDays(cursor.from, WINDOW_DAYS - 1);
+        await save(await client.bookings({ arrivalFrom: cursor.from, arrivalTo: to < last ? to : last }));
+        const next = addDays(cursor.from, WINDOW_DAYS);
+        cursor = next > last ? { phase: "calendar" } : { phase: "bookings", from: next };
+      }
+
+      const end = addDays(today, opts.priceDays ?? 180);
+      const cal = await client.calendar([...rooms.byBeds24.keys()], today, end);
+      const priceRows = cal.map((c) => ({
+        room_id: rooms.byBeds24.get(c.roomId)!,
+        date: c.date,
+        price: c.price,
+        available: c.numAvail == null ? null : c.numAvail > 0,
+        synced_at: new Date().toISOString(),
+      })).filter((r) => r.room_id);
+      await chunked(priceRows, 1000, async (part) => {
+        const { error } = await db.from("room_prices").upsert(part, { onConflict: "room_id,date" });
+        if (error) throw new Error(`room_prices: ${error.message}`);
+      });
+      prices = priceRows.length;
+    } catch (e) {
+      if (!(e instanceof Beds24RateLimitError)) throw e;
+      const where = cursor?.phase === "bookings" ? `到着日 ${cursor.from} より前まで・` : "予約はすべて読み込み済み・";
+      return await finish(false, `${e.message}。途中まで読み込みました（${where}予約${saved}件）。数分おいて、もう一度「同期」を押すと続きから読み込みます`);
+    }
+    return await finish(true, `Beds24同期 完了（${mode}：予約${saved}件・料金${prices}日分）`);
   } catch (e) {
-    await finishRun(db, run, false, String(e), {});
+    // Keep the position so the next run continues instead of starting over.
+    await finishRun(db, run, false, String(e), { mode, bookings: saved, resume: cursor ?? undefined, chainStartedAt: state.chainStartedAt });
     throw e;
   }
 }
