@@ -85,8 +85,15 @@ export async function uploadBank(_: ActionState, form: FormData): Promise<Action
         continue;
       }
       const parsed = await readBankXlsx(await f.arrayBuffer());
-      const sheetNotes = parsed.sheets.map((s) =>
-        s.skipped ? `  ・${s.sheet}: 読み飛ばし（${s.reason}）` : `  ・${s.sheet}: ${s.rows}行${s.uncategorized ? `（分類が空欄 ${s.uncategorized}行）` : ""}`);
+      const yearSheets = parsed.sheets.filter((s) => s.reason !== "年度のシートではないため読みません");
+      const otherSheets = parsed.sheets.length - yearSheets.length;
+      const sheetNotes = [
+        ...yearSheets.map((s) =>
+          s.skipped
+            ? `  ・${s.sheet}: 読み飛ばし（${s.reason}）`
+            : `  ・${s.sheet}: ${s.rows}行（${s.from}〜${s.to}）${s.uncategorized ? `・分類が空欄 ${s.uncategorized}行` : ""}${s.mismatched ? `・残高が合わない行 ${s.mismatched}` : ""}`),
+        ...(otherSheets ? [`  ・年度以外のシート ${otherSheets}枚は読みませんでした`] : []),
+      ];
       if (isDemo()) {
         lines.push(`${f.name}: ${parsed.transactions.length}行を読み取りました（デモのため保存していません）`, ...sheetNotes);
         continue;

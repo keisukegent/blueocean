@@ -1,5 +1,5 @@
 // Bank cash-flow analysis and what-if simulation (hiring, new rooms, investment, price/occupancy).
-import { addMonths } from "./dates";
+import { addDays, addMonths, monthEnd } from "./dates";
 
 export type BankGroup = "revenue" | "owner" | "variable" | "payroll" | "fixed" | "loan" | "other" | "excluded";
 
@@ -48,6 +48,10 @@ export interface FinanceMonth {
   operating: number;
   endBalance: number | null;
   count: number;
+  /** Date of the last transaction in the month. */
+  lastDate: string;
+  /** The data covers the whole month (it reaches the last 3 days, or a later month has data). */
+  complete: boolean;
 }
 
 const emptyNet = (): Record<BankGroup, number> =>
@@ -59,14 +63,18 @@ export function monthlyFinance(rows: BankRow[], groupOf: (category: string) => B
   for (const r of sorted) {
     const month = r.date.slice(0, 7);
     let m = map.get(month);
-    if (!m) map.set(month, (m = { month, net: emptyNet(), operating: 0, endBalance: null, count: 0 }));
+    if (!m) map.set(month, (m = { month, net: emptyNet(), operating: 0, endBalance: null, count: 0, lastDate: r.date, complete: false }));
     const g = groupOf(r.category);
     m.net[g] += r.direction === "in" ? r.amount : -r.amount;
     if (r.balance != null) m.endBalance = r.balance;
     m.count++;
+    if (r.date > m.lastDate) m.lastDate = r.date;
   }
   const out = [...map.values()].sort((a, b) => a.month.localeCompare(b.month));
-  for (const m of out) m.operating = m.net.revenue + m.net.owner + m.net.variable + m.net.payroll + m.net.fixed + m.net.other;
+  out.forEach((m, i) => {
+    m.operating = m.net.revenue + m.net.owner + m.net.variable + m.net.payroll + m.net.fixed + m.net.other;
+    m.complete = i < out.length - 1 || m.lastDate >= addDays(monthEnd(m.month), -4);
+  });
   return out;
 }
 
@@ -83,8 +91,9 @@ export interface FinanceBase {
   balance: number;
 }
 
-export function baseFrom(months: FinanceMonth[], n = 3): FinanceBase | null {
-  const use = months.slice(-n);
+/** Averages over the last `n` complete months (a month the data only partly covers is left out). */
+export function baseFrom(months: FinanceMonth[], n = 6): FinanceBase | null {
+  const use = months.filter((m) => m.complete).slice(-n);
   if (!use.length) return null;
   const avg = (f: (m: FinanceMonth) => number) => use.reduce((s, m) => s + f(m), 0) / use.length;
   const last = [...months].reverse().find((m) => m.endBalance != null);

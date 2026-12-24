@@ -22,9 +22,9 @@ export default async function FinancePage() {
   const groupOf = groupResolver(fin.saved);
   const thisMonth = monthOf(todayJST());
   const all = monthlyFinance(fin.rows, groupOf);
-  const complete = all.filter((m) => m.month < thisMonth);
-  const months = complete.slice(-12);
-  const base = baseFrom(complete, 3);
+  const past = all.filter((m) => m.month < thisMonth);
+  const months = past.slice(-12);
+  const base = baseFrom(all, 6);
 
   const nights = expandNights(mergeSources(ds.bookings));
   const bookingRev = new Map(months.map((m) => [m.month, computeMonth(ds, m.month, nights).total]));
@@ -55,7 +55,7 @@ export default async function FinancePage() {
   }
   const catRows = [...cats.entries()].sort((a, b) => b[1].in + b[1].out - (a[1].in + a[1].out));
   const blank = cats.get("")?.count ?? 0;
-  const latest = months.at(-1);
+  const latest = [...months].reverse().find((m) => m.complete);
   const firstMonth = all[0]?.month;
 
   return (
@@ -105,7 +105,10 @@ export default async function FinancePage() {
                     const br = bookingRev.get(m.month)?.revenue ?? 0;
                     return (
                       <tr key={m.month}>
-                        <th scope="row" className="border-b border-line px-3 py-2 text-left font-semibold">{monthJa(m.month)}</th>
+                        <th scope="row" className="border-b border-line px-3 py-2 text-left font-semibold">
+                          {monthJa(m.month)}
+                          {!m.complete && <span className="block text-[11px] font-normal text-muted">{Number(m.lastDate.slice(5, 7))}/{Number(m.lastDate.slice(8, 10))}まで</span>}
+                        </th>
                         <td className="num border-b border-line px-3 py-2 text-right">{yen(m.net.revenue)}</td>
                         {COST_ROWS.map((c) => <td key={c.key} className="num border-b border-line px-3 py-2 text-right">{yen(-m.net[c.key])}</td>)}
                         <td className={`num border-b border-line px-3 py-2 text-right font-semibold ${m.operating < 0 ? "text-bad" : ""}`}>{yen(m.operating)}</td>
