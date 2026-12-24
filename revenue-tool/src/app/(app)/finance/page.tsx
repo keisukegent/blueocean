@@ -1,3 +1,4 @@
+import { MonthlyOperatingBars } from "@/components/finance-charts";
 import { getDataset } from "@/lib/data";
 import { addMonths, monthOf, todayJST } from "@/lib/dates";
 import { isDemo } from "@/lib/env";
@@ -91,6 +92,9 @@ export default async function FinancePage() {
             <p className="mb-3 mt-1 text-sm text-subtle">
               会社の取り分 = 宿泊の入金 − オーナー支払い − 変動費 − 人件費 − 固定費 − その他（借入・返済と「集計しない」分類は除く）。予約の売上は泊まった月、銀行は入金された月なので、ずれることがあります。
             </p>
+            <div className="mb-5">
+              <MonthlyOperatingBars months={past.slice(-24)} />
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full min-w-[960px] border-separate border-spacing-0 text-sm">
                 <thead>

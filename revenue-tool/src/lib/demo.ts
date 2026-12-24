@@ -114,14 +114,16 @@ export function demoDataset(today: string): Dataset {
   return { rooms, bookings, prices, demo: true, lastSync: null };
 }
 
-/** Demo bank lines for the last 14 months (amounts in the same range as a ~30-room operator). */
+/** Demo bank lines for about 10 years: the business grows from a few rooms to ~30. */
 export function demoBank(today: string): import("./finance").BankRow[] {
   const rand = rng(7);
   const rows: import("./finance").BankRow[] = [];
-  let balance = 24_000_000;
-  const start = addDays(today, -425);
+  let balance = 1_000_000;
+  const start = addDays(today, -365 * 10 - 180);
+  // Size of the business relative to today (0.15 ten years ago → 1 now).
+  const size = (date: string) => 0.15 + 0.85 * Math.min(1, Math.max(0, 1 - diffDays(date, today) / (365 * 10.5)));
   const push = (date: string, direction: "in" | "out", amount: number, category: string) => {
-    amount = Math.round(amount);
+    amount = Math.round(amount * (category === "借入金返済" || category === "税理士費用" ? 1 : size(date)));
     balance += direction === "in" ? amount : -amount;
     rows.push({ date, time: "09:00", direction, amount, balance, category });
   };

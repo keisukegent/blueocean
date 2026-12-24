@@ -54,3 +54,20 @@ describe("annual finance", () => {
     expect(y.map((x) => [x.fy, x.months, x.operating, x.endBalance])).toEqual([[2025, 1, 100, 1100], [2026, 2, 150, 1250]]);
   });
 });
+
+describe("usage shares", () => {
+  const year = (net: Partial<Record<string, number>>, operating: number) => ({
+    fy: 2025, months: 12, operating, endBalance: null,
+    net: { revenue: 0, owner: 0, variable: 0, payroll: 0, fixed: 0, loan: 0, other: 0, excluded: 0, ...net },
+  });
+  it("splits receipts into parts that add up to 100%", async () => {
+    const { usageShares } = await import("../annual");
+    const s = usageShares(year({ revenue: 1000, owner: -500, variable: -100, payroll: -200, fixed: -100, other: 0 }, 100))!;
+    expect(s).toEqual({ owner: 0.5, variable: 0.1, payroll: 0.2, fixed: 0.1, other: 0, operating: 0.1 });
+    // A loss year: costs exceed receipts, the share is 0 and costs fill the bar.
+    const loss = usageShares(year({ revenue: 1000, owner: -900, variable: -300 }, -200))!;
+    expect(loss.operating).toBe(0);
+    expect(loss.owner + loss.variable).toBeCloseTo(1);
+    expect(usageShares(year({ revenue: 0 }, 0))).toBeNull();
+  });
+});
