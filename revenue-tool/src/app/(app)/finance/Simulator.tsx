@@ -75,14 +75,81 @@ export function Simulator({ base, baseOccupancy, seasonal, medianRoomRevenue, st
 
   const diff = res.totalProfit - res.totalBaseProfit;
   const ownerRate = base.revenue > 0 ? base.owner / base.revenue : 0;
+  const baseMonthly = base.revenue - base.owner - base.variable - base.payroll - base.fixed - base.other - base.loan;
+  const defaults = { rooms: Math.round(medianRoomRevenue / 10_000) * 10_000 };
+  const reset = () => {
+    setHire({ count: 0, salary: 250_000, offset: 1 });
+    setSocialPct(15);
+    setRooms({ count: 0, revenue: defaults.rooms, offset: 2 });
+    setInv({ initial: 0, loan: 0, rate: 2, years: 7, offset: 1 });
+    setPricePct(0);
+    setOccPt(0);
+  };
+  const presets: { label: string; apply: () => void }[] = [
+    { label: "1人採用（月給25万円）", apply: () => { reset(); setHire({ count: 1, salary: 250_000, offset: 1 }); } },
+    { label: "管理物件を3件増やす", apply: () => { reset(); setRooms({ count: 3, revenue: defaults.rooms, offset: 2 }); } },
+    { label: "単価を5%上げる", apply: () => { reset(); setPricePct(5); } },
+    { label: "物件を1,000万円で取得（借入800万円）", apply: () => { reset(); setInv({ initial: 10_000_000, loan: 8_000_000, rate: 2, years: 10, offset: 1 }); setRooms({ count: 1, revenue: defaults.rooms, offset: 2 }); } },
+  ];
+  const baseRows: [string, number][] = [
+    ["宿泊の入金", base.revenue],
+    [`オーナー支払い（入金の${Math.round(ownerRate * 100)}%）`, -base.owner],
+    ["変動費（清掃など）", -base.variable],
+    ["人件費", -base.payroll],
+    ["固定費", -base.fixed],
+    ["その他（未設定）", -base.other],
+    ["借入の返済", -base.loan],
+  ];
 
   return (
-    <section className="flex flex-col gap-4 rounded-xl border border-line bg-white px-6 py-5">
+    <section className="flex flex-col gap-5 rounded-xl border border-line bg-white px-6 py-5">
       <div>
         <h2 className="text-lg font-bold">シミュレーション（今後24か月）</h2>
-        <p className="mt-1 text-sm text-subtle">
-          基準は直近3か月（{base.months.map(monthJa).join("・")}）の銀行の平均です。宿泊の入金は予約データの季節の波で月ごとに増減させ、オーナー支払いは入金の {Math.round(ownerRate * 100)}%、清掃などの変動費は泊数に比例するとして計算します。
-        </p>
+        <ol className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-3 text-sm">
+          {[
+            ["何も入れない状態が「今のまま」", "下の「今のまま続けた場合」の毎月の数字が、24か月続くとして計算します（入金は季節の波で増減）。"],
+            ["試したいことだけ数字を入れる", "例のボタンを押すか、採用・物件・投資・単価の欄に数字を入れます。入れた分だけが変わります。"],
+            ["結果を「今のまま」と比べる", "24か月の取り分の差、残高が一番少ない月、グラフの2本の線で比べます。"],
+          ].map(([t, d], i) => (
+            <li key={t} className="flex gap-3 rounded-lg bg-ground px-4 py-3">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sea text-sm font-bold text-white">{i + 1}</span>
+              <span><span className="font-semibold">{t}</span><span className="mt-0.5 block text-subtle">{d}</span></span>
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      <div className="rounded-lg border border-line px-4 py-3">
+        <h3 className="text-sm font-bold">今のまま続けた場合（1か月の平均）</h3>
+        <p className="mt-0.5 text-[13px] text-muted">{base.months.map(monthJa).join("・")}の銀行の平均です。途中までしかない月は入れていません。</p>
+        <table className="mt-2 w-full max-w-[560px] text-sm">
+          <tbody>
+            {baseRows.map(([label, v]) => (
+              <tr key={label}>
+                <th scope="row" className="py-1 text-left font-normal text-subtle">{label}</th>
+                <td className="num py-1 text-right">{yen(v)}</td>
+              </tr>
+            ))}
+            <tr className="border-t border-line">
+              <th scope="row" className="pt-2 text-left font-bold">毎月の取り分（返済のあと）</th>
+              <td className={`num pt-2 text-right font-bold ${baseMonthly < 0 ? "text-bad" : ""}`}>{yen(baseMonthly)}</td>
+            </tr>
+          </tbody>
+        </table>
+        {base.revenue > 0 && base.other > base.revenue * 0.05 && (
+          <p className="mt-2 rounded-lg bg-coral-50 px-3 py-2 text-[13px] text-coral-ink">
+            「その他（未設定）」が大きめです。下の「分類のまとまり」で割り当てを見直すと、試算が正確になります。
+          </p>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold">例で試す：</span>
+        {presets.map((p) => (
+          <button key={p.label} type="button" onClick={p.apply}
+            className="h-11 rounded-lg border border-sea-border bg-sea-50 px-3 text-sm font-semibold text-sea-dark">{p.label}</button>
+        ))}
+        <button type="button" onClick={reset} className="h-11 rounded-lg border border-line-strong bg-white px-3 text-sm">リセット</button>
       </div>
 
       <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-4">
@@ -115,7 +182,7 @@ export function Simulator({ base, baseOccupancy, seasonal, medianRoomRevenue, st
 
       <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3" aria-live="polite">
         {[
-          { label: "24か月の会社の取り分", value: yen(res.totalProfit), sub: `何もしない場合より ${diff > 0 ? "+" : ""}${yen(diff)}`, bad: diff < 0 },
+          { label: "24か月の取り分：今のままとの差", value: `${diff > 0 ? "+" : ""}${yen(diff)}`, sub: `今のまま ${yen(res.totalBaseProfit)} → この試算 ${yen(res.totalProfit)}`, bad: diff < 0 },
           { label: "残高が最も少ない月", value: yen(res.lowest.balance), sub: monthJa(res.lowest.month), bad: res.lowest.balance < 0 },
           { label: "投資の回収", value: inv.initial > 0 ? (res.payback ? monthJa(res.payback) : "24か月以内に回収できません") : "—", bad: inv.initial > 0 && !res.payback },
           { label: "毎月の返済額（新しい借入）", value: res.monthlyLoanPayment ? yen(res.monthlyLoanPayment) : "—" },
@@ -136,7 +203,7 @@ export function Simulator({ base, baseOccupancy, seasonal, medianRoomRevenue, st
           <table className="w-full min-w-[640px] border-separate border-spacing-0">
             <thead>
               <tr className="text-[13px] text-muted">
-                {["月", "宿泊の入金", "出ていくお金", "会社の取り分", "何もしない場合", "月末残高"].map((h) => (
+                {["月", "宿泊の入金", "出ていくお金", "会社の取り分", "今のまま", "月末残高"].map((h) => (
                   <th key={h} scope="col" className="border-b border-line px-3 py-2 text-right font-medium first:text-left">{h}</th>
                 ))}
               </tr>
@@ -178,11 +245,11 @@ function BalanceChart({ rows }: { rows: { month: string; balance: number; baseBa
       <figcaption className="mb-2 flex flex-wrap items-center gap-4 text-[13px] text-muted">
         <span className="font-semibold text-ink">月末残高の見通し</span>
         <span className="flex items-center gap-1.5"><span className="h-[3px] w-4 bg-sea" />この試算</span>
-        <span className="flex items-center gap-1.5"><span className="h-0 w-4 border-t-2 border-dashed border-[#8a96a6]" />何もしない場合</span>
+        <span className="flex items-center gap-1.5"><span className="h-0 w-4 border-t-2 border-dashed border-[#8a96a6]" />今のまま</span>
       </figcaption>
       <div className="relative">
         <svg viewBox="-72 -14 944 264" className="h-auto w-full" role="img"
-          aria-label={`月末残高の見通し。${monthJa(last.month)}はこの試算で${yen(last.balance)}、何もしない場合は${yen(last.baseBalance)}`}
+          aria-label={`月末残高の見通し。${monthJa(last.month)}はこの試算で${yen(last.balance)}、今のままは${yen(last.baseBalance)}`}
           onMouseLeave={() => setHover(null)}>
           {ticks.map((t) => (
             <g key={t}>
@@ -214,7 +281,7 @@ function BalanceChart({ rows }: { rows: { month: string; balance: number; baseBa
             style={{ left: `${Math.min(80, (hover / rows.length) * 100 + 4)}%` }}>
             <div className="font-semibold">{monthJa(h.month)}</div>
             <div>この試算 <span className="num font-semibold">{yen(h.balance)}</span></div>
-            <div className="text-muted">何もしない <span className="num">{yen(h.baseBalance)}</span></div>
+            <div className="text-muted">今のまま <span className="num">{yen(h.baseBalance)}</span></div>
           </div>
         )}
       </div>

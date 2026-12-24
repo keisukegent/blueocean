@@ -59,7 +59,17 @@ describe("finance", () => {
     const m = monthlyFinance(rows, defaultGroup);
     expect(m.map((x) => [x.month, x.operating, x.endBalance])).toEqual([["2026-07", 300, 11249], ["2026-08", 500, 11749]]);
     expect(m[0].net.loan).toBe(-50);
-    expect(baseFrom(m, 2)).toMatchObject({ revenue: 750, owner: 300, payroll: 50, loan: 25, balance: 11749 });
+    // August only has data on the 1st, so it is not a complete month and stays out of the base.
+    expect(m.map((x) => x.complete)).toEqual([true, false]);
+    expect(baseFrom(m, 2)).toMatchObject({ months: ["2026-07"], revenue: 1000, owner: 600, payroll: 100, loan: 50, balance: 11749 });
+  });
+
+  it("counts a month as complete when the data reaches its last days", () => {
+    const row = (date: string) => ({ date, time: null, direction: "in" as const, amount: 100, balance: null, category: "Airbnb" });
+    expect(monthlyFinance([row("2026-11-13")], defaultGroup)[0].complete).toBe(false);
+    expect(monthlyFinance([row("2026-11-27")], defaultGroup)[0].complete).toBe(true);
+    const six = monthlyFinance(["01", "02", "03", "04", "05", "06", "07", "08"].map((mm) => row(`2026-${mm}-28`)), defaultGroup);
+    expect(baseFrom(six)?.months).toEqual(["2026-03", "2026-04", "2026-05", "2026-06", "2026-07", "2026-08"]);
   });
 
   it("computes a level loan payment", () => {
