@@ -7,6 +7,7 @@ import { getFinance, groupResolver } from "@/lib/finance-data";
 import { monthJa, pct, yen } from "@/lib/format";
 import { computeMonth, expandNights, mergeSources } from "@/lib/metrics";
 import { BankGroupRow, BankUploadForm } from "./forms";
+import { StatementImport } from "./StatementImport";
 import { Simulator } from "./Simulator";
 
 const COST_ROWS: { key: BankGroup; label: string }[] = [
@@ -178,6 +179,16 @@ export default async function FinancePage() {
           </section>
         )}
       </div>
+
+      <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-line bg-white px-6 py-5">
+        <h2 className="text-lg font-bold">決算書の取り込み</h2>
+        <p className="text-sm leading-relaxed text-subtle">
+          税理士から届く決算書のPDFを選ぶと、貸借対照表・損益計算書・販売費及び一般管理費の内訳を読み取ります。
+          勘定科目内訳書（取引先や個人の名前が入るページ）は読みません。読み取った数字を確かめてから保存します。
+          スキャンした画像のPDFは文字が読めないため、CSVで取り込んでください。
+        </p>
+        <StatementImport />
+      </section>
     </div>
   );
 }

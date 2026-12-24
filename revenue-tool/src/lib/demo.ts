@@ -149,3 +149,26 @@ export function demoBank(today: string): import("./finance").BankRow[] {
   }
   return rows;
 }
+
+/** Three made-up years of statements (not the real company's figures). */
+export function demoStatements(): import("./statements").Statement[] {
+  const year = (fy: number, sales: number, sgaRate: number, cash: number, loans: number, net: number, period: number) => {
+    const sga = Math.round(sales * sgaRate);
+    const op = sales - sga, ord = op + 120_000 - 150_000, tax = 70_000;
+    const items = { 給料手当: 0.09, 外注費: 0.11, 支払手数料: 0.6, 賃借料: 0.04, 消耗品費: 0.04, 減価償却費: 0.004 };
+    const sgaItems: Record<string, number> = Object.fromEntries(Object.entries(items).map(([k, r]) => [k, Math.round(sales * r)]));
+    sgaItems["その他"] = sga - Object.values(sgaItems).reduce((a, v) => a + v, 0);
+    const current = cash + 3_000_000, fixed = 700_000, total = current + fixed;
+    return {
+      fy, period, from: `${fy}-07-01`, to: `${fy + 1}-06-30`,
+      pl: { sales, cogs: 0, grossProfit: sales, sga, operatingProfit: op, nonOpIncome: 120_000, nonOpExpense: 150_000, ordinaryProfit: ord, extraIncome: 0, extraLoss: 0, pretaxProfit: ord, incomeTax: tax, netProfit: ord - tax },
+      bs: { currentAssets: current, cash, receivables: 2_500_000, fixedAssets: fixed, totalAssets: total, currentLiabilities: total - net - loans, shortTermLoans: 0, fixedLiabilities: loans, longTermLoans: loans, totalLiabilities: total - net, capital: 1_000_000, retainedEarnings: net - 1_000_000, netAssets: net },
+      sga: sgaItems,
+    };
+  };
+  return [
+    year(2023, 80_000_000, 1.003, 12_000_000, 14_000_000, -7_000_000, 9),
+    year(2024, 88_000_000, 0.996, 16_000_000, 13_000_000, -6_600_000, 10),
+    year(2025, 108_000_000, 0.972, 24_000_000, 12_000_000, -3_600_000, 11),
+  ];
+}

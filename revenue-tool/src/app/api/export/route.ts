@@ -6,6 +6,8 @@ import { addMonths, fyLabel, monthOf, todayJST } from "@/lib/dates";
 import { isDemo } from "@/lib/env";
 import { computeMonth, expandNights, mergeSources } from "@/lib/metrics";
 import { currentMember } from "@/lib/supabase/server";
+import { getStatements } from "@/lib/finance-data";
+import { BS_ITEMS, PL_ITEMS, ratios } from "@/lib/statements";
 
 // Excel export of the summary: 36-month company trend, per-room month, channel mix.
 export async function GET(request: NextRequest) {
@@ -99,7 +101,28 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  for (const ws of [s1, s2, s3, s4, s5]) {
+  // 決算書: rows = items, one column per period (same layout as the statements CSV).
+  const statements = [...(await getStatements())].sort((a, b) => a.fy - b.fy);
+  const s6 = wb.addWorksheet("決算（損益・財務）");
+  s6.columns = [{ header: "項目", key: "item", width: 26 }, ...statements.map((st) => ({
+    header: `${st.period ? `第${st.period}期` : fyLabel(st.fy)}（${st.from}〜${st.to}）`, key: String(st.fy), width: 26, style: { numFmt: yenFmt },
+  }))];
+  const rs = ratios(statements);
+  const addLine = (item: string, vals: (number | null | undefined)[], fmt?: string) => {
+    const row = s6.addRow({ item, ...Object.fromEntries(statements.map((st, i) => [String(st.fy), vals[i] ?? null])) });
+    if (fmt) statements.forEach((_, i) => { row.getCell(i + 2).numFmt = fmt; });
+  };
+  for (const [k, l] of PL_ITEMS) addLine(l, statements.map((st) => st.pl[k]));
+  for (const [k, l] of BS_ITEMS) addLine(l, statements.map((st) => st.bs[k]));
+  addLine("営業利益率", rs.map((r) => r.operatingMargin), pctFmt);
+  addLine("経常利益率", rs.map((r) => r.ordinaryMargin), pctFmt);
+  addLine("自己資本比率", rs.map((r) => r.equityRatio), pctFmt);
+  addLine("流動比率", rs.map((r) => r.currentRatio), pctFmt);
+  addLine("借入金合計", rs.map((r) => r.loans));
+  addLine("債務償還年数（年）", rs.map((r) => r.debtYears), "0.0");
+  for (const k of [...new Set(statements.flatMap((st) => Object.keys(st.sga)))]) addLine(`販管費:${k}`, statements.map((st) => st.sga[k]));
+
+  for (const ws of [s1, s2, s3, s4, s5, s6]) {
     ws.getRow(1).font = { bold: true };
     ws.views = [{ state: "frozen", ySplit: 1 }];
   }

@@ -3,7 +3,8 @@ import { getDataset } from "@/lib/data";
 import { fyLabel, monthOf, todayJST } from "@/lib/dates";
 import { annualBookings, annualFinance, type AnnualBookingYear } from "@/lib/annual";
 import { monthlyFinance } from "@/lib/finance";
-import { getFinance, groupResolver } from "@/lib/finance-data";
+import { getFinance, getStatements, groupResolver } from "@/lib/finance-data";
+import { StatementsSection } from "./Statements";
 import { AnnualCashBars, BalanceTrend, UsageStack } from "@/components/finance-charts";
 import { pct, signedPct, signedPt, tone, yen } from "@/lib/format";
 import { expandNights, mergeSources, pctChange, type RoomMetrics } from "@/lib/metrics";
@@ -33,7 +34,7 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const metric: MetricKey = typeof sp.metric === "string" && sp.metric in METRICS ? (sp.metric as MetricKey) : "revenue";
   const today = todayJST();
-  const [ds, fin] = await Promise.all([getDataset(), getFinance()]);
+  const [ds, fin, statements] = await Promise.all([getDataset(), getFinance(), getStatements()]);
   const nights = expandNights(mergeSources(ds.bookings));
   const years = annualBookings(ds, nights, today);
   const thisMonth = monthOf(today);
@@ -182,6 +183,8 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
           </>
         )}
       </section>
+
+      <StatementsSection list={statements} bankEnd={new Map(finYears.map((y) => [y.fy, y.endBalance]))} />
 
       {years.length > 0 && (
         <section className="rounded-xl border border-line bg-white px-6 py-5">
