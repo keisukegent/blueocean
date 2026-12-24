@@ -1,7 +1,8 @@
 import ExcelJS from "exceljs";
 import { type NextRequest } from "next/server";
 import { getDataset } from "@/lib/data";
-import { addMonths, monthOf, todayJST } from "@/lib/dates";
+import { annualBookings } from "@/lib/annual";
+import { addMonths, fyLabel, monthOf, todayJST } from "@/lib/dates";
 import { isDemo } from "@/lib/env";
 import { computeMonth, expandNights, mergeSources } from "@/lib/metrics";
 import { currentMember } from "@/lib/supabase/server";
@@ -60,7 +61,45 @@ export async function GET(request: NextRequest) {
   ];
   cur.channels.forEach((c) => s3.addRow({ c: c.channel, rev: Math.round(c.revenue), share: c.share }));
 
-  for (const ws of [s1, s2, s3]) {
+  // Fiscal years (July–June).
+  const years = annualBookings(ds, nights, todayJST());
+  const note = (y: (typeof years)[number]) => (y.inProgress ? `途中（〜${y.to}）` : y.partial ? "一部のみ" : "");
+  const s4 = wb.addWorksheet("年度（全体）");
+  s4.columns = [
+    { header: "年度", key: "fy", width: 10 },
+    { header: "備考", key: "note", width: 18 },
+    { header: "売上", key: "rev", width: 16, style: { numFmt: yenFmt } },
+    { header: "前年比", key: "yoy", width: 9, style: { numFmt: pctFmt } },
+    { header: "販売泊数", key: "sold", width: 10 },
+    { header: "稼働率", key: "occ", width: 9, style: { numFmt: pctFmt } },
+    { header: "ADR", key: "adr", width: 12, style: { numFmt: yenFmt } },
+    { header: "RevPAR", key: "revpar", width: 12, style: { numFmt: yenFmt } },
+    { header: "サイト手数料", key: "fee", width: 14, style: { numFmt: yenFmt } },
+  ];
+  for (const y of years) {
+    const t = y.metrics.total, p = y.prev?.total;
+    s4.addRow({ fy: fyLabel(y.fy), note: note(y), rev: Math.round(t.revenue), yoy: p && p.revenue > 0 ? t.revenue / p.revenue - 1 : null, sold: t.soldNights, occ: t.occupancy, adr: t.adr && Math.round(t.adr), revpar: t.revpar && Math.round(t.revpar), fee: Math.round(t.fee) });
+  }
+  const s5 = wb.addWorksheet("年度（施設別）");
+  s5.columns = [
+    { header: "施設", key: "label", width: 34 },
+    { header: "年度", key: "fy", width: 10 },
+    { header: "備考", key: "note", width: 18 },
+    { header: "売上", key: "rev", width: 14, style: { numFmt: yenFmt } },
+    { header: "販売泊数", key: "sold", width: 10 },
+    { header: "稼働率", key: "occ", width: 9, style: { numFmt: pctFmt } },
+    { header: "ADR", key: "adr", width: 12, style: { numFmt: yenFmt } },
+    { header: "RevPAR", key: "revpar", width: 12, style: { numFmt: yenFmt } },
+  ];
+  for (const room of ds.rooms) {
+    for (const y of years) {
+      const r = y.metrics.rooms.find((x) => x.roomId === room.id);
+      if (!r) continue;
+      s5.addRow({ label: room.label, fy: fyLabel(y.fy), note: note(y), rev: Math.round(r.revenue), sold: r.soldNights, occ: r.occupancy, adr: r.adr && Math.round(r.adr), revpar: r.revpar && Math.round(r.revpar) });
+    }
+  }
+
+  for (const ws of [s1, s2, s3, s4, s5]) {
     ws.getRow(1).font = { bold: true };
     ws.views = [{ state: "frozen", ySplit: 1 }];
   }

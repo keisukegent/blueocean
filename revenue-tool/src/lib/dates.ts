@@ -72,3 +72,27 @@ export function normalizeDate(v: unknown): string | null {
   if (!m) return null;
   return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
 }
+
+/** The fiscal year starts in July: 2026年度 = 2026-07-01 .. 2027-06-30. */
+export const FY_START_MONTH = 7;
+
+export function fiscalYearOf(date: string): number {
+  const y = Number(date.slice(0, 4));
+  return Number(date.slice(5, 7)) >= FY_START_MONTH ? y : y - 1;
+}
+
+/** Date range of a fiscal year; `to` is exclusive. */
+export function fiscalYearRange(fy: number): { from: string; to: string } {
+  const mm = String(FY_START_MONTH).padStart(2, "0");
+  return { from: `${fy}-${mm}-01`, to: `${fy + 1}-${mm}-01` };
+}
+
+export const fyLabel = (fy: number) => `${fy}年度`;
+
+/** Same calendar day n years away (29 Feb becomes 28 Feb). */
+export function shiftYears(date: string, n: number): string {
+  const y = Number(date.slice(0, 4)) + n;
+  let md = date.slice(4);
+  if (md === "-02-29" && !(y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0))) md = "-02-28";
+  return `${y}${md}`;
+}

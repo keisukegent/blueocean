@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 
 const TABS = [
   { href: "/summary", label: "サマリー" },
+  { href: "/annual", label: "年度推移" },
   { href: "/pricing", label: "料金カレンダー" },
   { href: "/finance", label: "経営・試算" },
   { href: "/data", label: "データ・設定" },
