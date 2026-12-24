@@ -207,3 +207,48 @@ export function MonthlyOperatingBars({ months }: { months: FinanceMonth[] }) {
     </figure>
   );
 }
+
+// Validated all-pairs 3-colour set (reference palette slots 1–3).
+export const TRIO = ["#257de0", "#f47230", "#00b894"];
+
+/** Up to three yen series per year as grouped bars (values may be negative). */
+export function GroupedBars({ groups, series, label }: {
+  groups: { key: string; label: string; values: (number | null)[] }[];
+  series: string[];
+  label: string;
+}) {
+  const all = groups.flatMap((g) => g.values.filter((v): v is number => v != null));
+  const { y, ticks } = scale(Math.min(0, ...all), Math.max(1, ...all), H);
+  const slot = W / Math.max(1, groups.length), bw = Math.min(40, (slot * 0.75) / series.length);
+  return (
+    <figure className="m-0">
+      <Legend items={series.map((s, i) => ({ label: s, color: TRIO[i] }))} />
+      <Frame label={`${label}。${groups.map((g) => `${g.label} ${series.map((s, i) => `${s}${g.values[i] == null ? "—" : shortYen(g.values[i]!)}`).join(" ")}`).join("、")}`} minWidth={480}>
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={0} x2={W} y1={y(t)} y2={y(t)} stroke={t === 0 ? "#8a96a6" : GRID} />
+            <text x={-8} y={y(t) + 4} fontSize={12} fill={AXIS} textAnchor="end">{shortYen(t)}</text>
+          </g>
+        ))}
+        {groups.map((g, gi) => {
+          const x0 = gi * slot + slot / 2 - (bw * series.length + 2 * (series.length - 1)) / 2;
+          return (
+            <g key={g.key}>
+              {g.values.map((v, i) => {
+                if (v == null) return null;
+                const x = x0 + i * (bw + 2), top = Math.min(y(0), y(v)), h = Math.max(1, Math.abs(y(v) - y(0)));
+                return (
+                  <g key={i}>
+                    <rect x={x} y={top} width={bw} height={h} rx={3} fill={TRIO[i]}><title>{`${g.label} ${series[i]} ${yen(v)}`}</title></rect>
+                    <text x={x + bw / 2} y={v < 0 ? y(v) + 14 : y(v) - 5} fontSize={11} fontWeight={700} fill={v < 0 ? "#b42318" : INK} textAnchor="middle">{shortYen(v)}</text>
+                  </g>
+                );
+              })}
+              <text x={gi * slot + slot / 2} y={H + 20} fontSize={12} fill={AXIS} textAnchor="middle">{g.label}</text>
+            </g>
+          );
+        })}
+      </Frame>
+    </figure>
+  );
+}
