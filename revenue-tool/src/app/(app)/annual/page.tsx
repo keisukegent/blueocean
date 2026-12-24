@@ -4,6 +4,7 @@ import { fyLabel, monthOf, todayJST } from "@/lib/dates";
 import { annualBookings, annualFinance, type AnnualBookingYear } from "@/lib/annual";
 import { monthlyFinance } from "@/lib/finance";
 import { getFinance, groupResolver } from "@/lib/finance-data";
+import { AnnualCashBars, BalanceTrend, UsageStack } from "@/components/finance-charts";
 import { pct, signedPct, signedPt, tone, yen } from "@/lib/format";
 import { expandNights, mergeSources, pctChange, type RoomMetrics } from "@/lib/metrics";
 
@@ -123,7 +124,27 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
         {finYears.length === 0 ? (
           <p className="mt-2 text-sm text-subtle">銀行データがまだありません。<Link href="/finance" className="font-semibold text-sea underline">経営・試算</Link>から取り込んでください。</p>
         ) : (
-          <div className="mt-3 overflow-x-auto">
+          <>
+          <div className="mt-4 grid gap-6">
+            <div>
+              <h3 className="mb-1 text-sm font-bold">宿泊の入金と会社の取り分</h3>
+              <AnnualCashBars years={finYears} />
+            </div>
+            <div className="grid gap-6">
+              <div className="min-w-0">
+                <h3 className="mb-1 text-sm font-bold">入金の使い道（入金を100%として）</h3>
+                <UsageStack years={finYears} />
+                {finYears.some((y) => y.fy <= 2019) && (
+                  <p className="mt-1 text-xs text-muted">2019年度以前は分類が少ないため「その他」が大きく出ます。</p>
+                )}
+              </div>
+              <div className="min-w-0">
+                <h3 className="mb-1 text-sm font-bold">年度末の残高</h3>
+                <BalanceTrend points={finYears.filter((y) => y.endBalance != null).map((y) => ({ label: `${String(y.fy).slice(2)}年度`, title: fyLabel(y.fy), value: y.endBalance! }))} />
+              </div>
+            </div>
+          </div>
+          <div className="mt-6 overflow-x-auto">
             <table className="w-full min-w-[960px] border-separate border-spacing-0 text-sm">
               <thead>
                 <tr className="text-[13px] text-muted">
@@ -158,6 +179,7 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
             </table>
             <p className="mt-2 text-xs text-muted">前年比は12か月そろった年度どうしだけ出します。銀行は入金された月で数えるので、予約の売上とは時期がずれます。</p>
           </div>
+          </>
         )}
       </section>
 

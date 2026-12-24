@@ -66,3 +66,28 @@ export function annualFinance(months: FinanceMonth[]): AnnualFinanceYear[] {
   }
   return [...map.values()].sort((a, b) => a.fy - b.fy);
 }
+
+export const USAGE_PARTS = [
+  { key: "owner", label: "オーナー支払い" },
+  { key: "variable", label: "変動費" },
+  { key: "payroll", label: "人件費" },
+  { key: "fixed", label: "固定費" },
+  { key: "other", label: "その他" },
+  { key: "operating", label: "会社の取り分" },
+] as const;
+export type UsageKey = (typeof USAGE_PARTS)[number]["key"];
+
+/**
+ * Where a year's receipts went, as shares that add up to 1. Negative parts (net refunds in a
+ * cost group, or a loss) count as 0; null when there were no receipts.
+ */
+export function usageShares(y: AnnualFinanceYear): Record<UsageKey, number> | null {
+  const raw: Record<UsageKey, number> = {
+    owner: -y.net.owner, variable: -y.net.variable, payroll: -y.net.payroll,
+    fixed: -y.net.fixed, other: -y.net.other, operating: y.operating,
+  };
+  const parts = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, Math.max(0, v)])) as Record<UsageKey, number>;
+  const sum = Object.values(parts).reduce((a, b) => a + b, 0);
+  if (y.net.revenue <= 0 || sum <= 0) return null;
+  return Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, v / sum])) as Record<UsageKey, number>;
+}
