@@ -1,7 +1,9 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { isDemo, serverSecret } from "@/lib/env";
+import { readBankXlsx } from "@/lib/import/bank";
 import { readReport5File } from "@/lib/import/report5";
+import { GROUP_ORDER, type BankGroup } from "@/lib/finance";
 import { createAdminClient, createUserClient, currentMember } from "@/lib/supabase/server";
 import { importReport5, syncBeds24 } from "@/lib/sync/jobs";
 
@@ -64,6 +66,56 @@ export async function updateRoom(_: ActionState, form: FormData): Promise<Action
   const { error } = await supabase.from("rooms")
     .update({ min_price: minPrice, max_price: maxPrice, active_from: activeFrom })
     .eq("id", id);
+  if (error) return { ok: false, message: error.message };
+  revalidatePath("/", "layout");
+  return { ok: true, message: "保存しました" };
+}
+
+const BANK_MAX_BYTES = 4 * 1024 * 1024; // Vercel accepts request bodies up to 4.5MB
+
+export async function uploadBank(_: ActionState, form: FormData): Promise<ActionState> {
+  const files = form.getAll("files").filter((f): f is File => f instanceof File && f.size > 0);
+  if (files.length === 0) return { ok: false, message: "ファイルを選んでください" };
+  if (!isDemo() && !(await currentMember())) return { ok: false, message: "利用者として登録されていません" };
+  const lines: string[] = [];
+  try {
+    for (const f of files) {
+      if (f.size > BANK_MAX_BYTES) {
+        lines.push(`${f.name}: 4MBを超えるため読み込めません（年度ごとのファイルに分けてください）`);
+        continue;
+      }
+      const parsed = await readBankXlsx(await f.arrayBuffer());
+      const sheetNotes = parsed.sheets.map((s) =>
+        s.skipped ? `  ・${s.sheet}: 読み飛ばし（${s.reason}）` : `  ・${s.sheet}: ${s.rows}行${s.uncategorized ? `（分類が空欄 ${s.uncategorized}行）` : ""}`);
+      if (isDemo()) {
+        lines.push(`${f.name}: ${parsed.transactions.length}行を読み取りました（デモのため保存していません）`, ...sheetNotes);
+        continue;
+      }
+      const db = createAdminClient();
+      const records = parsed.transactions.map((t) => ({
+        date: t.date, time: t.time, direction: t.direction, amount: t.amount, balance: t.balance, category: t.category,
+        dedupe_key: t.key, source_file: f.name,
+      }));
+      for (let i = 0; i < records.length; i += 500) {
+        const { error } = await db.from("bank_transactions").upsert(records.slice(i, i + 500), { onConflict: "dedupe_key" });
+        if (error) throw new Error(error.message);
+      }
+      lines.push(`${f.name}: ${records.length}行を取り込みました`, ...sheetNotes);
+    }
+  } catch (e) {
+    return { ok: false, message: [...lines, `エラー: ${e instanceof Error ? e.message : e}`].join("\n") };
+  }
+  revalidatePath("/", "layout");
+  return { ok: true, message: lines.join("\n") };
+}
+
+export async function updateBankGroup(_: ActionState, form: FormData): Promise<ActionState> {
+  if (isDemo()) return { ok: false, message: "デモでは保存できません" };
+  const category = String(form.get("category") ?? "");
+  const grp = String(form.get("grp") ?? "") as BankGroup;
+  if (!GROUP_ORDER.includes(grp)) return { ok: false, message: "まとまりを選んでください" };
+  const supabase = await createUserClient();
+  const { error } = await supabase.from("bank_category_groups").upsert({ category, grp, updated_at: new Date().toISOString() });
   if (error) return { ok: false, message: error.message };
   revalidatePath("/", "layout");
   return { ok: true, message: "保存しました" };

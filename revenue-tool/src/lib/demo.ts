@@ -113,3 +113,37 @@ export function demoDataset(today: string): Dataset {
   });
   return { rooms, bookings, prices, demo: true, lastSync: null };
 }
+
+/** Demo bank lines for the last 14 months (amounts in the same range as a ~30-room operator). */
+export function demoBank(today: string): import("./finance").BankRow[] {
+  const rand = rng(7);
+  const rows: import("./finance").BankRow[] = [];
+  let balance = 24_000_000;
+  const start = addDays(today, -425);
+  const push = (date: string, direction: "in" | "out", amount: number, category: string) => {
+    amount = Math.round(amount);
+    balance += direction === "in" ? amount : -amount;
+    rows.push({ date, time: "09:00", direction, amount, balance, category });
+  };
+  for (let d = start; d < today; d = addDays(d, 1)) {
+    const m = Number(d.slice(5, 7)) - 1;
+    const day = Number(d.slice(8, 10));
+    const s = SEASON[m];
+    if (dayOfWeek(d) % 6 !== 0) {
+      push(d, "in", 420_000 * s * (0.6 + rand() * 0.8), "Airbnb（宿泊料金等）");
+      if (rand() < 0.4) push(d, "in", 700_000 * s * (0.6 + rand() * 0.8), "booking.com宿泊費");
+      push(d, "out", 45_000 * s * (0.6 + rand() * 0.8), "清掃費（外注）");
+    }
+    if (day === 10) for (let k = 0; k < 28; k++) push(d, "out", 230_000 * s * (0.5 + rand()), "オーナー支払い");
+    if (day === 25) {
+      push(d, "out", 1_650_000, "給与");
+      push(d, "out", 260_000, "社会保険");
+      push(d, "out", 180_000, "家賃（事務所）");
+      push(d, "out", 120_000, "クレジットカード購入支払い");
+      push(d, "out", 33_000, "税理士費用");
+      push(d, "out", 150_000, "借入金返済");
+      push(d, "out", 40_000 * s, "レンタルシーツ代");
+    }
+  }
+  return rows;
+}

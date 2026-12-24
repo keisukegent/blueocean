@@ -1,4 +1,8 @@
-export const yen = (n: number | null | undefined) => (n == null ? "—" : `¥${Math.round(n).toLocaleString("ja-JP")}`);
+export const yen = (n: number | null | undefined) => {
+  if (n == null) return "—";
+  const r = Math.round(n);
+  return r < 0 ? `−¥${(-r).toLocaleString("ja-JP")}` : `¥${(r === 0 ? 0 : r).toLocaleString("ja-JP")}`;
+};
 
 export const yenShort = (n: number | null | undefined) => {
   if (n == null) return "—";
