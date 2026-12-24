@@ -2,10 +2,9 @@
 import { revalidatePath } from "next/cache";
 import { isDemo } from "@/lib/env";
 import { readStatementPdf } from "@/lib/import/statement-pdf";
-import { BS_ITEMS, PL_ITEMS, statementsFromCsv, type Statement } from "@/lib/statements";
+import { BS_ITEMS, mergeDrafts, PL_ITEMS, statementsFromCsv, type Statement } from "@/lib/statements";
 import { createAdminClient, currentMember } from "@/lib/supabase/server";
-
-const MAX_BYTES = 4 * 1024 * 1024; // Vercel accepts request bodies up to 4.5MB
+import { UPLOAD_MAX_BYTES } from "@/lib/upload";
 
 export type ReadState = { ok: boolean; message: string; drafts: Statement[] } | null;
 
@@ -17,7 +16,7 @@ export async function readStatements(_: ReadState, form: FormData): Promise<Read
   const lines: string[] = [];
   const drafts: Statement[] = [];
   for (const f of files) {
-    if (f.size > MAX_BYTES) { lines.push(`${f.name}: 4MBを超えるため読み込めません`); continue; }
+    if (f.size > UPLOAD_MAX_BYTES) { lines.push(`${f.name}: 4MBを超えるため読み込めません`); continue; }
     try {
       if (/\.csv$/i.test(f.name)) {
         const list = statementsFromCsv(new TextDecoder("utf-8").decode(await f.arrayBuffer()), f.name);
@@ -33,9 +32,7 @@ export async function readStatements(_: ReadState, form: FormData): Promise<Read
       lines.push(`${f.name}: 読み込めませんでした（${e instanceof Error ? e.message : String(e)}）`);
     }
   }
-  // One draft per year: later files win.
-  const byFy = new Map(drafts.map((d) => [d.fy, d]));
-  return { ok: byFy.size > 0, message: lines.join("\n"), drafts: [...byFy.values()].sort((a, b) => a.fy - b.fy) };
+  return { ok: drafts.length > 0, message: lines.join("\n"), drafts: mergeDrafts(drafts) };
 }
 
 const PL_KEYS = new Set<string>(PL_ITEMS.map(([k]) => k));

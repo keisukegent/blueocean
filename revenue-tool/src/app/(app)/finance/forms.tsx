@@ -1,7 +1,8 @@
 "use client";
-import { useActionState } from "react";
+import { useActionState, useState, type FormEvent } from "react";
 import { GROUP_LABEL, GROUP_ORDER, type BankGroup } from "@/lib/finance";
 import { yen } from "@/lib/format";
+import { pickedFiles, sendEach, sendSummary } from "@/lib/upload";
 import { updateBankGroup, uploadBank, type ActionState } from "../data/actions";
 
 function Status({ state }: { state: ActionState }) {
@@ -14,17 +15,29 @@ function Status({ state }: { state: ActionState }) {
 }
 
 export function BankUploadForm() {
-  const [state, action, pending] = useActionState(uploadBank, null);
+  const [state, setState] = useState<ActionState>(null);
+  const [progress, setProgress] = useState<string | null>(null);
+  const upload = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const files = pickedFiles(e.currentTarget);
+    if (progress || !files.length) return;
+    setState(null);
+    const results = await sendEach(files, (form) => uploadBank(null, form),
+      (i, name) => setProgress(`取り込み中…（${i + 1}/${files.length}）${name}`));
+    setProgress(null);
+    setState({ ok: results.every((r) => "result" in r && r.result?.ok), message: sendSummary(results) });
+  };
   return (
-    <form action={action} className="flex flex-col gap-3">
+    <form onSubmit={upload} className="flex flex-col gap-3">
       <label className="flex flex-col gap-1.5 text-sm text-subtle">
         銀行のExcel（.xlsx、複数可。年度ごとのシートはすべて読みます）
         <input name="files" type="file" multiple accept=".xlsx" required
           className="rounded-lg border border-dashed border-line-strong bg-ground p-4 text-sm file:mr-3 file:h-11 file:rounded-lg file:border-0 file:bg-sea file:px-4 file:font-semibold file:text-white" />
       </label>
-      <button disabled={pending} className="h-11 self-start rounded-lg bg-sea px-5 font-semibold text-white disabled:opacity-60">
-        {pending ? "取り込み中…" : "取り込む"}
+      <button disabled={progress != null} className="h-11 self-start rounded-lg bg-sea px-5 font-semibold text-white disabled:opacity-60">
+        {progress ? "取り込み中…" : "取り込む"}
       </button>
+      {progress && <p role="status" className="text-sm text-subtle">{progress}</p>}
       <Status state={state} />
     </form>
   );
