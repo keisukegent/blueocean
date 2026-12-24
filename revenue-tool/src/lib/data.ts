@@ -9,7 +9,7 @@ import type { Booking, Dataset, Room, RoomPrice } from "./types";
 
 const PAGE = 1000;
 
-async function fetchAll<T>(
+export async function fetchAll<T>(
   client: SupabaseClient,
   table: string,
   columns: string,

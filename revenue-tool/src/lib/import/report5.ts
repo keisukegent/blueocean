@@ -68,7 +68,7 @@ function mapStatus(s: string): BookingStatus {
   return "other";
 }
 
-function simpleHash(s: string): string {
+export function simpleHash(s: string): string {
   let h = 5381;
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
   return (h >>> 0).toString(36);
@@ -136,7 +136,7 @@ export function parseReport5Rows(rows: Record<string, unknown>[]): ParseResult {
   return { bookings, skipped };
 }
 
-function cellValue(v: ExcelJS.CellValue): unknown {
+export function cellValue(v: ExcelJS.CellValue): unknown {
   if (v && typeof v === "object") {
     if (v instanceof Date) return v;
     if ("result" in v) return (v as { result: unknown }).result;
