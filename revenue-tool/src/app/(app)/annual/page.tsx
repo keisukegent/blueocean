@@ -4,6 +4,8 @@ import { fyLabel, monthOf, todayJST } from "@/lib/dates";
 import { annualBookings, annualFinance, type AnnualBookingYear } from "@/lib/annual";
 import { monthlyFinance } from "@/lib/finance";
 import { getFinance, getStatements, groupResolver } from "@/lib/finance-data";
+import { forecastWithCheck } from "@/lib/forecast";
+import { LandingSection } from "./Landing";
 import { StatementsSection } from "./Statements";
 import { AnnualCashBars, BalanceTrend, UsageStack } from "@/components/finance-charts";
 import { pct, signedPct, signedPt, tone, yen } from "@/lib/format";
@@ -38,7 +40,10 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
   const nights = expandNights(mergeSources(ds.bookings));
   const years = annualBookings(ds, nights, today);
   const thisMonth = monthOf(today);
-  const finYears = annualFinance(monthlyFinance(fin.rows, groupResolver(fin.saved)).filter((m) => m.month < thisMonth));
+  const finMonths = monthlyFinance(fin.rows, groupResolver(fin.saved));
+  const finYears = annualFinance(finMonths.filter((m) => m.month < thisMonth));
+  const landing = forecastWithCheck({ ds, bank: finMonths, statements, today });
+  const lastBank = landing && finYears.find((y) => y.fy === landing.forecast.fy - 1 && y.months === 12);
 
   // Facility table: latest complete year decides the order.
   const complete = years.filter((y) => !y.inProgress);
@@ -61,6 +66,13 @@ export default async function AnnualPage({ searchParams }: { searchParams: Promi
         </div>
         <a href="/api/export" className="flex h-11 items-center rounded-lg border border-line-strong bg-white px-4 text-sm font-semibold">Excelで出力</a>
       </div>
+
+      {landing && (
+        <LandingSection {...landing} previous={{
+          statement: statements.find((s) => s.fy === landing.forecast.fy - 1) ?? null,
+          operating: lastBank?.operating ?? null, cash: lastBank?.endBalance ?? null,
+        }} />
+      )}
 
       {years.length === 0 ? (
         <p className="rounded-xl border border-line bg-white px-6 py-5 text-sm">予約データがまだありません。</p>
