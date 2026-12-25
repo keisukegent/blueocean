@@ -1,0 +1,312 @@
+// Year-end forecast (着地見込み) for the current fiscal year, from bookings, bank lines and 決算書.
+//
+//  Booking revenue = stays already done + nights on the books + expected further bookings.
+//    Further bookings: share of still-unsold nights that got sold last year from the same point in
+//    time (needs booking dates), otherwise last year's final occupancy for the month.
+//  Bank months not yet imported = booking revenue × last-12-month rates (deposits, owner, variable)
+//    and 6-month averages (payroll, fixed, other). Loan: 6-month median, so a new loan does not skew it.
+//  決算書 figures = the above corrected by the gap measured in past years where both exist.
+//  Everything takes `today`, so last year can be forecast as of the same day and compared (backtest).
+import { addDays, addMonths, diffDays, fiscalYearOf, fiscalYearRange, monthEnd, monthOf, monthStart, shiftYears } from "./dates";
+import type { FinanceMonth } from "./finance";
+import { expandNights, mergeSources, roomStartDates, type Night } from "./metrics";
+import { TAX_RATE_GUESS, type Statement } from "./statements";
+import type { Booking, Dataset } from "./types";
+
+export type Scenario = "low" | "mid" | "high";
+export const SCENARIOS: Scenario[] = ["low", "mid", "high"];
+export type Range = Record<Scenario, number>;
+export type MetricKey = "sales" | "operating" | "operatingProfit" | "netProfit" | "cash";
+
+/** 控えめ / 強め: further bookings 20% below / above the standard case. */
+export const PICKUP_SPREAD = 0.2;
+/** 決算 adjustments are never treated as known better than ±1% of sales. */
+export const MIN_ADJ_SPREAD = 0.01;
+/** 均等割: due even in a loss-making year. */
+const MIN_TAX = 70_000;
+
+export type PickupBasis = "pace" | "lastYear" | "recent" | "none";
+
+export interface ForecastMonth {
+  month: string;
+  /** Booking revenue: already stayed, on the books, still expected (standard case). */
+  stayed: number;
+  onBooks: number;
+  pickup: number;
+  basis: PickupBasis;
+  /** The bank columns are actual imported figures. */
+  bankActual: boolean;
+  bank: { revenue: number; owner: number; variable: number; payroll: number; fixed: number; other: number; loan: number; operating: number; balance: number | null } | null;
+}
+
+export interface Forecast {
+  fy: number;
+  period: number | null;
+  asOf: string;
+  months: ForecastMonth[];
+  bookingRevenue: Range;
+  metrics: Record<MetricKey, Range | null>;
+  /** 決算書の売上高 ÷ 予約の売上, per past year; the latest is used. */
+  salesRatios: { fy: number; ratio: number }[];
+  /** (営業利益 − 会社の取り分) ÷ 売上高, per past year; the average is used. */
+  adjustments: { fy: number; rate: number }[];
+  /** Last bank month used as an actual. */
+  bankThrough: string | null;
+}
+
+export interface ForecastInput {
+  ds: Pick<Dataset, "rooms" | "bookings">;
+  bank: FinanceMonth[];
+  statements: Statement[];
+  today: string;
+}
+
+const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
+const mean = (v: number[]) => (v.length ? sum(v) / v.length : 0);
+const median = (v: number[]) => {
+  const s = [...v].sort((a, b) => a - b), m = s.length >> 1;
+  return !s.length ? 0 : s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const range = (f: (s: Scenario) => number): Range => ({ low: f("low"), mid: f("mid"), high: f("high") });
+
+/** Bookings as they were known at `asOf`: later ones, and future stays without a booking date, are removed. */
+export function knownAt(bookings: Booking[], asOf: string): Booking[] {
+  return bookings.filter((b) =>
+    b.checkIn < asOf || (b.status !== "cancelled" && b.bookedAt != null && b.bookedAt.slice(0, 10) <= asOf));
+}
+
+interface Span { sold: number; stay: number; cancel: number; sellable: number }
+
+/** Totals over date ranges; same definitions as computePeriod, but cheap to call many times. */
+function bookingIndex(ds: ForecastInput["ds"]) {
+  const bookings = mergeSources(ds.bookings);
+  const ids = new Set(ds.rooms.map((r) => r.id));
+  const nights = expandNights(bookings).filter((n) => ids.has(n.roomId));
+  const starts = [...roomStartDates(ds.rooms, nights).values()];
+  const days = new Map<string, { sold: number; stay: number; cancel: number; block: number }>();
+  const day = (d: string) => {
+    let v = days.get(d);
+    if (!v) days.set(d, (v = { sold: 0, stay: 0, cancel: 0, block: 0 }));
+    return v;
+  };
+  let first: string | null = null;
+  for (const n of nights) {
+    const v = day(n.date);
+    if (n.block) { v.block++; continue; }
+    v.sold++; v.stay += n.revenue;
+    if (!first || n.date < first) first = n.date;
+  }
+  for (const b of bookings) if (b.status === "cancelled" && b.price > 0 && ids.has(b.roomId)) day(b.checkIn).cancel += b.price;
+  const span = (from: string, to: string): Span => {
+    const out: Span = { sold: 0, stay: 0, cancel: 0, sellable: 0 };
+    for (let d = from; d < to; d = addDays(d, 1)) {
+      const v = days.get(d);
+      if (!v) continue;
+      out.sold += v.sold; out.stay += v.stay; out.cancel += v.cancel; out.sellable -= v.block;
+    }
+    for (const s of starts) out.sellable += Math.max(0, diffDays(s > from ? s : from, to));
+    return out;
+  };
+  const bookedAt = new Map(bookings.map((b) => [b.id, b.bookedAt?.slice(0, 10) ?? null]));
+  return { nights, first, span, bookedAt, revenue: (from: string, to: string) => { const s = span(from, to); return s.stay + s.cancel; } };
+}
+type Index = ReturnType<typeof bookingIndex>;
+
+/** Nights in [from,to) already booked at `asOf`; null when too many nights have no booking date. */
+function bookedBy(ix: Index, nights: Night[], from: string, to: string, asOf: string): { sold: number; stay: number } | null {
+  let sold = 0, stay = 0, dated = 0, all = 0;
+  for (const n of nights) {
+    if (n.block || n.date < from || n.date >= to) continue;
+    all++;
+    const at = ix.bookedAt.get(n.bookingId);
+    if (!at) continue;
+    dated++;
+    if (at <= asOf) { sold++; stay += n.revenue; }
+  }
+  return all > 0 && dated / all >= 0.9 ? { sold, stay } : null;
+}
+
+function forecastBookings(ix: Index, fy: number, today: string) {
+  const { from, to } = fiscalYearRange(fy);
+  const lyToday = shiftYears(today, -1);
+  const hasLastYear = (d: string) => ix.first != null && ix.first <= d;
+  // Price level against last year, from the last six months.
+  const recentFrom = addDays(today, -183);
+  const cur = ix.span(recentFrom, today), prev = ix.span(shiftYears(recentFrom, -1), lyToday);
+  const adr = (s: { sold: number; stay: number }) => (s.sold > 0 ? s.stay / s.sold : null);
+  const curAdr = adr(cur), prevAdr = adr(prev);
+  const adrGrowth = curAdr && prevAdr && hasLastYear(shiftYears(recentFrom, -1)) ? clamp(curAdr / prevAdr, 0.8, 1.25) : 1;
+  const recentOcc = cur.sellable > 0 ? cur.sold / cur.sellable : 0;
+  const lyNights = ix.nights.filter((n) => n.date >= shiftYears(from, -1) && n.date < shiftYears(to, -1));
+
+  return Array.from({ length: 12 }, (_, i) => {
+    const month = addMonths(monthOf(from), i), start = monthStart(month), end = monthEnd(month);
+    const cut = today <= start ? start : today >= end ? end : today;
+    const stayed = ix.revenue(start, cut), left = ix.span(cut, end);
+    const onBooks = left.stay + left.cancel;
+    const unsold = Math.max(0, left.sellable - left.sold);
+    let nights = 0, price = 0, basis: PickupBasis = "none";
+    if (cut < end && unsold > 0) {
+      const lyFrom = shiftYears(cut, -1), lyTo = shiftYears(end, -1);
+      const ly = ix.span(lyFrom, lyTo);
+      if (hasLastYear(lyFrom) && ly.sold > 0 && ly.sellable > 0) {
+        const otb = bookedBy(ix, lyNights, lyFrom, lyTo, lyToday);
+        if (otb) {
+          const lyUnsold = ly.sellable - otb.sold, sold = ly.sold - otb.sold;
+          nights = lyUnsold > 0 ? unsold * (sold / lyUnsold) : 0;
+          price = (sold > 0 ? (ly.stay - otb.stay) / sold : ly.stay / ly.sold) * adrGrowth;
+          basis = "pace";
+        } else {
+          nights = (ly.sold / ly.sellable) * left.sellable - left.sold;
+          price = (ly.stay / ly.sold) * adrGrowth;
+          basis = "lastYear";
+        }
+      } else if (curAdr) {
+        nights = recentOcc * left.sellable - left.sold;
+        price = curAdr;
+        basis = "recent";
+      }
+    }
+    const pickup = range((s) => clamp(nights * (s === "low" ? 1 - PICKUP_SPREAD : s === "high" ? 1 + PICKUP_SPREAD : 1), 0, unsold) * price);
+    return { month, stayed, onBooks, pickup, basis };
+  });
+}
+
+export function forecastYear({ ds, bank, statements, today }: ForecastInput): Forecast | null {
+  const ix = bookingIndex(ds);
+  if (!ix.first) return null;
+  const fy = fiscalYearOf(today);
+  const fyFrom = monthOf(fiscalYearRange(fy).from), fyLast = addMonths(fyFrom, 11);
+  const bk = forecastBookings(ix, fy, today);
+  const bookingRevenue = range((s) => sum(bk.map((m) => m.stayed + m.onBooks + m.pickup[s])));
+  const past = statements.filter((s) => s.fy < fy).sort((a, b) => a.fy - b.fy);
+  const last = past.at(-1);
+
+  // 決算書の売上高 against booking revenue. A year the bookings only partly cover says nothing.
+  const salesRatios = past.flatMap((s) => {
+    const r = fiscalYearRange(s.fy);
+    const rev = ix.first! < addDays(r.from, 31) ? ix.revenue(r.from, r.to) : 0;
+    return rev > 0 && s.pl.sales ? [{ fy: s.fy, ratio: s.pl.sales / rev }] : [];
+  });
+  const ratio = salesRatios.at(-1)?.ratio ?? null;
+  const sales = ratio == null ? null : range((s) => bookingRevenue[s] * ratio);
+
+  // Bank: complete, already finished months are actuals.
+  const actual = bank.filter((m) => m.complete && m.month < monthOf(today)).sort((a, b) => a.month.localeCompare(b.month));
+  const bankThrough = actual.at(-1)?.month ?? null;
+  const byMonth = new Map(actual.map((m) => [m.month, m]));
+  const last12 = actual.slice(-12), last6 = actual.slice(-6);
+  const deposits = sum(last12.map((m) => m.net.revenue));
+  const bookedSame = sum(last12.map((m) => ix.revenue(monthStart(m.month), monthEnd(m.month))));
+  const usable = bankThrough != null && bankThrough >= addMonths(fyFrom, -6) && deposits > 0 && bookedSame > 0;
+
+  const bankRows = new Map<string, ForecastMonth["bank"]>();
+  let operating: Range | null = null, cash: Range | null = null;
+  if (usable) {
+    const rate = { in: deposits / bookedSame, owner: sum(last12.map((m) => m.net.owner)) / deposits, variable: sum(last12.map((m) => m.net.variable)) / deposits };
+    const fixed = { payroll: mean(last6.map((m) => m.net.payroll)), fixed: mean(last6.map((m) => m.net.fixed)), other: mean(last6.map((m) => m.net.other)), loan: median(last6.map((m) => m.net.loan)) };
+    const startBalance = [...actual].reverse().find((m) => m.endBalance != null)?.endBalance ?? null;
+    const op = range(() => 0), end = range(() => startBalance ?? 0);
+    const bkBy = new Map(bk.map((m) => [m.month, m]));
+    const first = bankThrough! < fyFrom ? addMonths(bankThrough!, 1) : fyFrom;
+    for (let month = first; month <= fyLast; month = addMonths(month, 1)) {
+      const a = byMonth.get(month);
+      if (a) {
+        for (const s of SCENARIOS) op[s] += a.operating;
+        bankRows.set(month, { ...a.net, operating: a.operating, balance: a.endBalance });
+        continue;
+      }
+      // A missing month before the last import is already inside the later balance.
+      const inBalance = month < bankThrough!;
+      const b = bkBy.get(month);
+      for (const s of SCENARIOS) {
+        const rev = (b ? b.stayed + b.onBooks + b.pickup[s] : ix.revenue(monthStart(month), monthEnd(month))) * rate.in;
+        const owner = rev * rate.owner, variable = rev * rate.variable;
+        const o = rev + owner + variable + fixed.payroll + fixed.fixed + fixed.other;
+        if (month >= fyFrom) op[s] += o;
+        if (!inBalance) end[s] += o + fixed.loan;
+        if (s === "mid") bankRows.set(month, { revenue: rev, owner, variable, ...fixed, operating: o, balance: startBalance == null || inBalance ? null : end.mid });
+      }
+    }
+    operating = op;
+    cash = startBalance == null ? null : end;
+  }
+
+  // 営業利益 against the bank's 会社の取り分, in years with all 12 bank months.
+  const adjustments = past.flatMap((s) => {
+    const ms = actual.filter((m) => fiscalYearOf(monthStart(m.month)) === s.fy);
+    return ms.length === 12 && s.pl.sales && s.pl.operatingProfit != null
+      ? [{ fy: s.fy, rate: (s.pl.operatingProfit - sum(ms.map((m) => m.operating))) / s.pl.sales }] : [];
+  });
+  let operatingProfit: Range | null = null, netProfit: Range | null = null;
+  if (operating && sales && adjustments.length) {
+    const rates = adjustments.map((a) => a.rate), avg = mean(rates);
+    const adj: Range = { low: Math.min(avg - MIN_ADJ_SPREAD, ...rates), mid: avg, high: Math.max(avg + MIN_ADJ_SPREAD, ...rates) };
+    const opBank = operating;
+    // Which end is worse can flip when extra sales cost more than they bring, so order the results.
+    const v = SCENARIOS.map((s) => opBank[s] + adj[s] * sales[s]);
+    operatingProfit = { low: Math.min(...v), mid: v[1], high: Math.max(...v) };
+    const nonOp = mean(past.map((s) => (s.pl.nonOpIncome ?? 0) - (s.pl.nonOpExpense ?? 0)));
+    const carried = Math.max(0, -(last?.bs.retainedEarnings ?? 0));
+    const opP = operatingProfit;
+    netProfit = range((s) => netAfterTax(opP[s] + nonOp, carried));
+  }
+  const ordered = (r: Range | null): Range | null => r && { low: Math.min(r.low, r.mid, r.high), mid: r.mid, high: Math.max(r.low, r.mid, r.high) };
+
+  return {
+    fy, asOf: today, bankThrough, bookingRevenue, salesRatios, adjustments,
+    period: last?.period != null ? last.period + (fy - last.fy) : null,
+    months: bk.map((m) => ({
+      month: m.month, stayed: m.stayed, onBooks: m.onBooks, pickup: m.pickup.mid, basis: m.basis,
+      bankActual: byMonth.has(m.month), bank: bankRows.get(m.month) ?? null,
+    })),
+    metrics: { sales, operating: ordered(operating), operatingProfit, netProfit, cash: ordered(cash) },
+  };
+}
+
+/** Rough tax: past losses still on the books offset the profit; 均等割 is always due. */
+export function netAfterTax(pretax: number, carriedLoss: number): number {
+  return pretax - MIN_TAX - Math.max(0, pretax - carriedLoss) * TAX_RATE_GUESS;
+}
+
+export interface BacktestRow { key: MetricKey; forecast: Range; actual: number }
+export interface Backtest { fy: number; asOf: string; rows: BacktestRow[]; usedBookingDates: boolean }
+
+/** Forecast last year as of the same day, using only what was known then, and set it against the outcome. */
+export function backtest({ ds, bank, statements, today }: ForecastInput): Backtest | null {
+  const asOf = shiftYears(today, -1), fy = fiscalYearOf(asOf);
+  const f = forecastYear({
+    ds: { rooms: ds.rooms.filter((r) => !r.activeFrom || r.activeFrom <= asOf), bookings: knownAt(ds.bookings, asOf) },
+    bank, today: asOf, statements,
+  });
+  if (!f) return null;
+  const st = statements.find((s) => s.fy === fy);
+  const ms = bank.filter((m) => m.complete && fiscalYearOf(monthStart(m.month)) === fy);
+  const full = ms.length === 12;
+  const actual: Record<MetricKey, number | null | undefined> = {
+    sales: st?.pl.sales, operatingProfit: st?.pl.operatingProfit, netProfit: st?.pl.netProfit,
+    operating: full ? sum(ms.map((m) => m.operating)) : null,
+    cash: full ? ms.find((m) => m.month === addMonths(monthOf(fiscalYearRange(fy).from), 11))?.endBalance : null,
+  };
+  const rows = (Object.keys(actual) as MetricKey[]).flatMap((key) => {
+    const forecast = f.metrics[key], a = actual[key];
+    return forecast && a != null ? [{ key, forecast, actual: a }] : [];
+  });
+  if (!rows.length) return null;
+  const { to } = fiscalYearRange(fy);
+  const future = mergeSources(ds.bookings).filter((b) => b.status === "confirmed" && !b.isBlock && b.checkIn >= asOf && b.checkIn < to);
+  return { fy, asOf, rows, usedBookingDates: future.length > 0 && future.filter((b) => b.bookedAt).length / future.length >= 0.9 };
+}
+
+/** Current-year forecast whose ranges are at least as wide as last year's miss. */
+export function forecastWithCheck(input: ForecastInput): { forecast: Forecast; check: Backtest | null } | null {
+  const forecast = forecastYear(input);
+  if (!forecast) return null;
+  const check = backtest(input);
+  for (const r of check?.rows ?? []) {
+    const m = forecast.metrics[r.key], miss = Math.abs(r.actual - r.forecast.mid);
+    if (m) forecast.metrics[r.key] = { low: Math.min(m.low, m.mid - miss), mid: m.mid, high: Math.max(m.high, m.mid + miss) };
+  }
+  return { forecast, check };
+}
