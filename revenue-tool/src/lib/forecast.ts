@@ -1,8 +1,10 @@
 // Year-end forecast (着地見込み) for the current fiscal year, from bookings, bank lines and 決算書.
 //
 //  Booking revenue = stays already done + nights on the books + expected further bookings.
-//    Further bookings: share of still-unsold nights that got sold last year from the same point in
-//    time (needs booking dates), otherwise last year's final occupancy for the month.
+//    Further bookings are worked out per room: the share of its still-unsold nights that got sold last
+//    year from the same point in time (needs booking dates), otherwise last year's occupancy for the
+//    month. One room is a small sample, so its rate is blended with the company's. Rooms without a last
+//    year use the company's rate scaled by how they have sold since opening. Idle rooms expect nothing.
 //  Bank months not yet imported = booking revenue × last-12-month rates (deposits, owner, variable)
 //    and 6-month averages (payroll, fixed, other). Loan: 6-month median, so a new loan does not skew it.
 //  決算書 figures = the above corrected by the gap measured in past years where both exist.
@@ -25,7 +27,27 @@ export const MIN_ADJ_SPREAD = 0.01;
 /** 均等割: due even in a loss-making year. */
 const MIN_TAX = 70_000;
 
-export type PickupBasis = "pace" | "lastYear" | "recent" | "none";
+/** Weight of the company-wide rate when blending with one room's own rate, in nights. */
+const BLEND_NIGHTS = 15;
+/** No stay for this long and none booked: treated as closed (or not connected). */
+export const IDLE_DAYS = 90;
+
+/** pace / lastYear: own last year. new: own record since opening. average: company average only. */
+export type PickupBasis = "pace" | "lastYear" | "new" | "average" | "idle" | "none";
+
+export interface ForecastRoom {
+  roomId: string;
+  label: string;
+  /** First day counted. */
+  start: string;
+  stayed: number;
+  onBooks: number;
+  pickup: number;
+  /** What most of the expected revenue rests on. */
+  basis: PickupBasis;
+  /** Last fiscal year's booking revenue; null when the room was not there for all of it. */
+  previous: number | null;
+}
 
 export interface ForecastMonth {
   month: string;
@@ -33,7 +55,6 @@ export interface ForecastMonth {
   stayed: number;
   onBooks: number;
   pickup: number;
-  basis: PickupBasis;
   /** The bank columns are actual imported figures. */
   bankActual: boolean;
   bank: { revenue: number; owner: number; variable: number; payroll: number; fixed: number; other: number; loan: number; operating: number; balance: number | null } | null;
@@ -44,6 +65,8 @@ export interface Forecast {
   period: number | null;
   asOf: string;
   months: ForecastMonth[];
+  /** Largest forecast first. */
+  rooms: ForecastRoom[];
   bookingRevenue: Range;
   metrics: Record<MetricKey, Range | null>;
   /** 決算書の売上高 ÷ 予約の売上, per past year; the latest is used. */
@@ -77,100 +100,169 @@ export function knownAt(bookings: Booking[], asOf: string): Booking[] {
 }
 
 interface Span { sold: number; stay: number; cancel: number; sellable: number }
+const ZERO: Span = { sold: 0, stay: 0, cancel: 0, sellable: 0 };
+const add = (a: Span, b: Span): Span => ({ sold: a.sold + b.sold, stay: a.stay + b.stay, cancel: a.cancel + b.cancel, sellable: a.sellable + b.sellable });
 
-/** Totals over date ranges; same definitions as computePeriod, but cheap to call many times. */
+interface RoomIndex {
+  id: string;
+  label: string;
+  start: string;
+  span: (from: string, to: string) => Span;
+  /** Nights in [from,to) already booked at `asOf`; null when too many nights have no booking date. */
+  bookedBy: (from: string, to: string, asOf: string) => { sold: number; stay: number } | null;
+}
+
+/** Totals per room over date ranges; same definitions as computePeriod, but cheap to call many times. */
 function bookingIndex(ds: ForecastInput["ds"]) {
   const bookings = mergeSources(ds.bookings);
-  const ids = new Set(ds.rooms.map((r) => r.id));
-  const nights = expandNights(bookings).filter((n) => ids.has(n.roomId));
-  const starts = [...roomStartDates(ds.rooms, nights).values()];
-  const days = new Map<string, { sold: number; stay: number; cancel: number; block: number }>();
-  const day = (d: string) => {
-    let v = days.get(d);
-    if (!v) days.set(d, (v = { sold: 0, stay: 0, cancel: 0, block: 0 }));
-    return v;
-  };
+  const labels = new Map(ds.rooms.map((r) => [r.id, r.label]));
+  const nights = expandNights(bookings).filter((n) => labels.has(n.roomId));
+  const starts = roomStartDates(ds.rooms, nights);
+  const bookedAt = new Map(bookings.map((b) => [b.id, b.bookedAt?.slice(0, 10) ?? null]));
+  const byRoom = new Map<string, Night[]>();
+  const cancels = new Map<string, { date: string; price: number }[]>();
+  const push = <T>(m: Map<string, T[]>, k: string, v: T) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
   let first: string | null = null;
   for (const n of nights) {
-    const v = day(n.date);
-    if (n.block) { v.block++; continue; }
-    v.sold++; v.stay += n.revenue;
-    if (!first || n.date < first) first = n.date;
+    push(byRoom, n.roomId, n);
+    if (!n.block && (!first || n.date < first)) first = n.date;
   }
-  for (const b of bookings) if (b.status === "cancelled" && b.price > 0 && ids.has(b.roomId)) day(b.checkIn).cancel += b.price;
-  const span = (from: string, to: string): Span => {
-    const out: Span = { sold: 0, stay: 0, cancel: 0, sellable: 0 };
-    for (let d = from; d < to; d = addDays(d, 1)) {
-      const v = days.get(d);
-      if (!v) continue;
-      out.sold += v.sold; out.stay += v.stay; out.cancel += v.cancel; out.sellable -= v.block;
-    }
-    for (const s of starts) out.sellable += Math.max(0, diffDays(s > from ? s : from, to));
-    return out;
+  for (const b of bookings) if (b.status === "cancelled" && b.price > 0) push(cancels, b.roomId, { date: b.checkIn, price: b.price });
+
+  const rooms = [...labels].map(([id, label]): RoomIndex => {
+    const own = byRoom.get(id) ?? [], lost = cancels.get(id) ?? [], start = starts.get(id) ?? "9999-12-31";
+    return {
+      id, label, start,
+      span: (from, to) => {
+        const out: Span = { ...ZERO, sellable: from < to && start < to ? diffDays(start > from ? start : from, to) : 0 };
+        for (const n of own) {
+          if (n.date < from || n.date >= to) continue;
+          if (n.block) out.sellable--; else { out.sold++; out.stay += n.revenue; }
+        }
+        for (const c of lost) if (c.date >= from && c.date < to) out.cancel += c.price;
+        return out;
+      },
+      bookedBy: (from, to, asOf) => {
+        let sold = 0, stay = 0, dated = 0, all = 0;
+        for (const n of own) {
+          if (n.block || n.date < from || n.date >= to) continue;
+          all++;
+          const at = bookedAt.get(n.bookingId);
+          if (!at) continue;
+          dated++;
+          if (at <= asOf) { sold++; stay += n.revenue; }
+        }
+        return all === 0 || dated / all >= 0.9 ? { sold, stay } : null;
+      },
+    };
+  });
+  return {
+    first, rooms,
+    revenue: (from: string, to: string) => sum(rooms.map((r) => { const s = r.span(from, to); return s.stay + s.cancel; })),
   };
-  const bookedAt = new Map(bookings.map((b) => [b.id, b.bookedAt?.slice(0, 10) ?? null]));
-  return { nights, first, span, bookedAt, revenue: (from: string, to: string) => { const s = span(from, to); return s.stay + s.cancel; } };
 }
 type Index = ReturnType<typeof bookingIndex>;
 
-/** Nights in [from,to) already booked at `asOf`; null when too many nights have no booking date. */
-function bookedBy(ix: Index, nights: Night[], from: string, to: string, asOf: string): { sold: number; stay: number } | null {
-  let sold = 0, stay = 0, dated = 0, all = 0;
-  for (const n of nights) {
-    if (n.block || n.date < from || n.date >= to) continue;
-    all++;
-    const at = ix.bookedAt.get(n.bookingId);
-    if (!at) continue;
-    dated++;
-    if (at <= asOf) { sold++; stay += n.revenue; }
-  }
-  return all > 0 && dated / all >= 0.9 ? { sold, stay } : null;
-}
+const adrOf = (s: { sold: number; stay: number }) => (s.sold > 0 ? s.stay / s.sold : null);
+const total = (rooms: RoomIndex[], from: string, to: string) => rooms.reduce((a, r) => add(a, r.span(from, to)), ZERO);
+/** `own` nights sold out of `of`, blended with the company-wide rate. */
+const blend = (own: number, of: number, company: number) => (own + BLEND_NIGHTS * company) / (of + BLEND_NIGHTS);
 
 function forecastBookings(ix: Index, fy: number, today: string) {
   const { from, to } = fiscalYearRange(fy);
-  const lyToday = shiftYears(today, -1);
-  const hasLastYear = (d: string) => ix.first != null && ix.first <= d;
-  // Price level against last year, from the last six months.
-  const recentFrom = addDays(today, -183);
-  const cur = ix.span(recentFrom, today), prev = ix.span(shiftYears(recentFrom, -1), lyToday);
-  const adr = (s: { sold: number; stay: number }) => (s.sold > 0 ? s.stay / s.sold : null);
-  const curAdr = adr(cur), prevAdr = adr(prev);
-  const adrGrowth = curAdr && prevAdr && hasLastYear(shiftYears(recentFrom, -1)) ? clamp(curAdr / prevAdr, 0.8, 1.25) : 1;
-  const recentOcc = cur.sellable > 0 ? cur.sold / cur.sellable : 0;
-  const lyNights = ix.nights.filter((n) => n.date >= shiftYears(from, -1) && n.date < shiftYears(to, -1));
+  const lyFyFrom = shiftYears(from, -1), lyFyTo = shiftYears(to, -1), lyToday = shiftYears(today, -1);
+  const recentFrom = addDays(today, -183), lyRecentFrom = shiftYears(recentFrom, -1);
+  const idleAt = (r: RoomIndex, day: string) =>
+    r.start < addDays(day, -IDLE_DAYS) && r.span(addDays(day, -IDLE_DAYS), addDays(day, 730)).sold === 0;
+  const open = ix.rooms.filter((r) => !idleAt(r, today));
+  const lyOpen = ix.rooms.filter((r) => r.start < lyFyTo && !idleAt(r, lyToday));
 
-  return Array.from({ length: 12 }, (_, i) => {
+  // Price level against last year, over rooms that were there both times (new rooms change the mix).
+  const same = open.filter((r) => r.start <= lyRecentFrom);
+  const curAdr = adrOf(total(same, recentFrom, today)), prevAdr = adrOf(total(same, lyRecentFrom, lyToday));
+  const adrGrowth = curAdr && prevAdr ? clamp(curAdr / prevAdr, 0.8, 1.25) : 1;
+  const recent = total(open, recentFrom, today), recentAdr = adrOf(recent);
+  const lyRecentAdr = adrOf(total(lyOpen, lyRecentFrom, lyToday));
+
+  const periods = Array.from({ length: 12 }, (_, i) => {
     const month = addMonths(monthOf(from), i), start = monthStart(month), end = monthEnd(month);
     const cut = today <= start ? start : today >= end ? end : today;
-    const stayed = ix.revenue(start, cut), left = ix.span(cut, end);
-    const onBooks = left.stay + left.cancel;
-    const unsold = Math.max(0, left.sellable - left.sold);
-    let nights = 0, price = 0, basis: PickupBasis = "none";
-    if (cut < end && unsold > 0) {
-      const lyFrom = shiftYears(cut, -1), lyTo = shiftYears(end, -1);
-      const ly = ix.span(lyFrom, lyTo);
-      if (hasLastYear(lyFrom) && ly.sold > 0 && ly.sellable > 0) {
-        const otb = bookedBy(ix, lyNights, lyFrom, lyTo, lyToday);
-        if (otb) {
-          const lyUnsold = ly.sellable - otb.sold, sold = ly.sold - otb.sold;
-          nights = lyUnsold > 0 ? unsold * (sold / lyUnsold) : 0;
-          price = (sold > 0 ? (ly.stay - otb.stay) / sold : ly.stay / ly.sold) * adrGrowth;
-          basis = "pace";
-        } else {
-          nights = (ly.sold / ly.sellable) * left.sellable - left.sold;
-          price = (ly.stay / ly.sold) * adrGrowth;
-          basis = "lastYear";
-        }
-      } else if (curAdr) {
-        nights = recentOcc * left.sellable - left.sold;
-        price = curAdr;
-        basis = "recent";
-      }
+    const lyFrom = shiftYears(cut, -1), lyTo = shiftYears(end, -1);
+    // Company-wide last year for the same days: sell-through from this point in time, and final occupancy.
+    let after = 0, unsold = 0, ly = ZERO;
+    if (cut < end) for (const r of lyOpen) {
+      const s = r.span(lyFrom, lyTo), otb = r.bookedBy(lyFrom, lyTo, lyToday);
+      ly = add(ly, s);
+      if (otb) { after += s.sold - otb.sold; unsold += Math.max(0, s.sellable - otb.sold); }
     }
-    const pickup = range((s) => clamp(nights * (s === "low" ? 1 - PICKUP_SPREAD : s === "high" ? 1 + PICKUP_SPREAD : 1), 0, unsold) * price);
-    return { month, stayed, onBooks, pickup, basis };
+    const lyAdr = adrOf(ly);
+    return {
+      month, start, end, cut, lyFrom, lyTo,
+      sellThrough: ly.sold > 0 && unsold > 0 ? after / unsold : null,
+      occupancy: ly.sold > 0 && ly.sellable > 0 ? ly.sold / ly.sellable : null,
+      season: lyAdr && lyRecentAdr ? clamp(lyAdr / lyRecentAdr, 0.6, 1.7) : 1,
+    };
   });
+
+  const rooms = ix.rooms.filter((r) => r.start < to).map((r) => {
+    const idle = !open.includes(r);
+    // How the room has sold lately against the others over the same days, and at what price.
+    const since = r.start > recentFrom ? r.start : recentFrom;
+    const own = r.span(since, today), peers = since < today ? total(open, since, today) : ZERO;
+    const peerOcc = peers.sellable > 0 ? peers.sold / peers.sellable : 0;
+    const strength = peerOcc > 0 ? clamp(blend(own.sold, Math.max(0, own.sellable), peerOcc) / peerOcc, 0.5, 1.6) : 1;
+    const ownRecord = own.sold >= 10, ownAdr = ownRecord ? adrOf(own) : recentAdr;
+    const recentOcc = recent.sellable > 0 ? recent.sold / recent.sellable : 0;
+
+    const months = periods.map((p) => {
+      const stayedSpan = r.span(p.start, p.cut), left = r.span(p.cut, p.end);
+      const unsold = Math.max(0, left.sellable - left.sold);
+      let nights = 0, price = 0, basis: PickupBasis = idle ? "idle" : "none";
+      if (!idle && p.cut < p.end && unsold > 0) {
+        const ly = lyOpen.includes(r) && r.start <= p.lyFrom ? r.span(p.lyFrom, p.lyTo) : ZERO;
+        const otb = r.bookedBy(p.lyFrom, p.lyTo, lyToday);
+        if (ly.sellable > 0 && ly.sold > 0 && p.occupancy != null) {
+          if (otb && p.sellThrough != null) {
+            const after = { sold: ly.sold - otb.sold, stay: ly.stay - otb.stay };
+            nights = unsold * blend(after.sold, Math.max(0, ly.sellable - otb.sold), p.sellThrough);
+            price = adrOf(after.sold >= 5 ? after : ly)! * adrGrowth;
+            basis = "pace";
+          } else {
+            nights = blend(ly.sold, ly.sellable, p.occupancy) * left.sellable - left.sold;
+            price = adrOf(ly)! * adrGrowth;
+            basis = "lastYear";
+          }
+        } else if (ownAdr) {
+          nights = p.sellThrough != null ? unsold * Math.min(1, p.sellThrough * strength)
+            : (p.occupancy ?? recentOcc) * strength * left.sellable - left.sold;
+          price = ownAdr * p.season;
+          basis = ownRecord ? "new" : "average";
+        }
+      }
+      return {
+        stayed: stayedSpan.stay + stayedSpan.cancel, onBooks: left.stay + left.cancel, basis,
+        pickup: range((s) => clamp(nights * (s === "low" ? 1 - PICKUP_SPREAD : s === "high" ? 1 + PICKUP_SPREAD : 1), 0, unsold) * price),
+      };
+    });
+    const main = months.reduce((a, m) => (m.pickup.mid > a.pickup.mid ? m : a));
+    const prevYear = r.span(lyFyFrom, lyFyTo);
+    const row: ForecastRoom = {
+      roomId: r.id, label: r.label, start: r.start,
+      stayed: sum(months.map((m) => m.stayed)), onBooks: sum(months.map((m) => m.onBooks)), pickup: sum(months.map((m) => m.pickup.mid)),
+      basis: idle ? "idle" : main.pickup.mid > 0 ? main.basis : "none",
+      previous: r.start < addDays(lyFyFrom, 31) ? prevYear.stay + prevYear.cancel : null,
+    };
+    return { row, months };
+  });
+  return {
+    rooms: rooms.map((r) => r.row).sort((a, b) => b.stayed + b.onBooks + b.pickup - (a.stayed + a.onBooks + a.pickup)),
+    months: periods.map((p, i) => ({
+      month: p.month,
+      stayed: sum(rooms.map((r) => r.months[i].stayed)),
+      onBooks: sum(rooms.map((r) => r.months[i].onBooks)),
+      pickup: range((s) => sum(rooms.map((r) => r.months[i].pickup[s]))),
+    })),
+  };
 }
 
 export function forecastYear({ ds, bank, statements, today }: ForecastInput): Forecast | null {
@@ -178,7 +270,7 @@ export function forecastYear({ ds, bank, statements, today }: ForecastInput): Fo
   if (!ix.first) return null;
   const fy = fiscalYearOf(today);
   const fyFrom = monthOf(fiscalYearRange(fy).from), fyLast = addMonths(fyFrom, 11);
-  const bk = forecastBookings(ix, fy, today);
+  const { months: bk, rooms } = forecastBookings(ix, fy, today);
   const bookingRevenue = range((s) => sum(bk.map((m) => m.stayed + m.onBooks + m.pickup[s])));
   const past = statements.filter((s) => s.fy < fy).sort((a, b) => a.fy - b.fy);
   const last = past.at(-1);
@@ -255,10 +347,10 @@ export function forecastYear({ ds, bank, statements, today }: ForecastInput): Fo
   const ordered = (r: Range | null): Range | null => r && { low: Math.min(r.low, r.mid, r.high), mid: r.mid, high: Math.max(r.low, r.mid, r.high) };
 
   return {
-    fy, asOf: today, bankThrough, bookingRevenue, salesRatios, adjustments,
+    fy, asOf: today, bankThrough, rooms, bookingRevenue, salesRatios, adjustments,
     period: last?.period != null ? last.period + (fy - last.fy) : null,
     months: bk.map((m) => ({
-      month: m.month, stayed: m.stayed, onBooks: m.onBooks, pickup: m.pickup.mid, basis: m.basis,
+      month: m.month, stayed: m.stayed, onBooks: m.onBooks, pickup: m.pickup.mid,
       bankActual: byMonth.has(m.month), bank: bankRows.get(m.month) ?? null,
     })),
     metrics: { sales, operating: ordered(operating), operatingProfit, netProfit, cash: ordered(cash) },

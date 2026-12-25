@@ -42,7 +42,8 @@ describe("forecastYear", () => {
       stay("2026-06-01", 15, 10_000, "2025-12-01")];
     const f = forecastYear({ ds: { rooms: [room("A")], bookings }, bank: [], statements: [], today })!;
     const june = f.months.at(-1)!;
-    expect(june).toMatchObject({ month: "2026-06", stayed: 0, onBooks: 150_000, basis: "pace" });
+    expect(june).toMatchObject({ month: "2026-06", stayed: 0, onBooks: 150_000 });
+    expect(f.rooms[0].basis).toBe("pace");
     expect(june.pickup).toBeCloseTo(15 * 0.4 * 20_000);
     expect(f.months[0]).toMatchObject({ stayed: 100_000, onBooks: 0, pickup: 0 });
     expect(f.bookingRevenue.low).toBeLessThan(f.bookingRevenue.mid);
@@ -53,7 +54,7 @@ describe("forecastYear", () => {
     const bookings = [...history("2026-01", () => null), stay("2026-03-01", 4, 10_000, "2025-12-01"), stay("2026-05-01", 20, 10_000, "2025-12-01")];
     const f = forecastYear({ ds: { rooms: [room("A")], bookings }, bank: [], statements: [], today })!;
     const by = Object.fromEntries(f.months.map((m) => [m.month, m]));
-    expect(by["2026-03"].basis).toBe("lastYear");
+    expect(f.rooms[0].basis).toBe("lastYear");
     expect(by["2026-03"].onBooks + by["2026-03"].pickup).toBeCloseTo(100_000);
     // Already ahead of last year: nothing is taken away.
     expect(by["2026-05"]).toMatchObject({ onBooks: 200_000, pickup: 0 });
@@ -89,6 +90,50 @@ describe("forecastYear", () => {
     const f = forecastYear({ ds: { rooms: [room("A")], bookings: history("2026-01", () => null) }, bank: [], statements: [statement(2024, 1_080_000, 1)], today })!;
     expect(f.metrics).toMatchObject({ operating: null, operatingProfit: null, netProfit: null, cash: null });
     expect(f.metrics.sales).not.toBeNull();
+  });
+});
+
+describe("per room", () => {
+  const base = history("2026-01", (m) => `${m}-01`); // room A: 10 nights a month at 10,000
+  const inRoom = (id: string, from: string, nights: number, price: number) => {
+    const out: Booking[] = [];
+    for (let m = from; m < "2026-01"; m = addMonths(m, 1)) out.push(stay(`${m}-01`, nights, price, `${m}-01`, { roomId: id }));
+    return out;
+  };
+  const run = (rooms: Room[], extra: Booking[]) => forecastYear({ ds: { rooms, bookings: [...base, ...extra] }, bank: [], statements: [], today })!;
+  const roomOf = (f: ReturnType<typeof run>, id: string) => f.rooms.find((r) => r.roomId === id)!;
+
+  it("a room opened this year uses its own price and is added on top", () => {
+    const f = run([room("A"), { ...room("N"), activeFrom: "2025-09-01" }], inRoom("N", "2025-09", 15, 50_000));
+    const a = roomOf(f, "A"), nw = roomOf(f, "N");
+    expect(nw).toMatchObject({ basis: "new", previous: null });
+    // Sells better than A lately (15 vs 10 nights a month) at 50,000 a night.
+    expect(nw.pickup).toBeGreaterThan(a.pickup * 5);
+    expect(nw.pickup).toBeLessThan(6 * 20 * 50_000);
+    expect(a.pickup).toBeCloseTo(roomOf(run([room("A")], []), "A").pickup, 0);
+  });
+
+  it("a room that has not opened yet counts only from its start date, at the average", () => {
+    const f = run([room("A"), { ...room("N"), activeFrom: "2026-05-01" }], []);
+    const nw = roomOf(f, "N");
+    expect(nw.basis).toBe("average");
+    expect(nw.pickup).toBeCloseTo(200_000, 0); // May and June at 10 nights × 10,000
+    expect(f.months.find((m) => m.month === "2026-04")!.pickup).toBeCloseTo(100_000, -1);
+  });
+
+  it("an idle room expects nothing and does not drag the others down", () => {
+    const f = run([room("A"), room("X")], [stay("2023-08-01", 20, 90_000, null, { roomId: "X" })]);
+    expect(roomOf(f, "X")).toMatchObject({ basis: "idle", pickup: 0 });
+    expect(roomOf(f, "A").pickup).toBeCloseTo(roomOf(run([room("A")], []), "A").pickup, 0);
+  });
+
+  it("rooms keep their own price and pace; totals agree with the months", () => {
+    const f = run([room("A"), room("B")], inRoom("B", "2023-07", 20, 40_000));
+    expect(roomOf(f, "B").pickup).toBeGreaterThan(roomOf(f, "A").pickup * 5);
+    expect(f.rooms[0].roomId).toBe("B");
+    const all = (l: { stayed: number; onBooks: number; pickup: number }[]) => l.reduce((t, x) => t + x.stayed + x.onBooks + x.pickup, 0);
+    expect(all(f.rooms)).toBeCloseTo(all(f.months), 2);
+    expect(all(f.months)).toBeCloseTo(f.bookingRevenue.mid, 2);
   });
 });
 
