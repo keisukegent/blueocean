@@ -2,12 +2,17 @@ import { ChannelMix, TrendChart } from "@/components/charts";
 import { getDataset } from "@/lib/data";
 import { addMonths, monthOf, todayJST } from "@/lib/dates";
 import { monthJa, pct, signedPct, signedPt, tone, yen } from "@/lib/format";
+import { getFinance, getStatements, groupResolver } from "@/lib/finance-data";
+import { monthlyFinance } from "@/lib/finance";
+import { forecastYear } from "@/lib/forecast";
 import { computeMonth, expandNights, mergeSources, pctChange } from "@/lib/metrics";
+import { monthlyPl, plYears } from "@/lib/monthly-pl";
+import { MonthlyPlSection } from "./MonthlyPl";
 
 export default async function SummaryPage({ searchParams }: PageProps<"/summary">) {
   const sp = await searchParams;
-  const ds = await getDataset();
-  const thisMonth = monthOf(todayJST());
+  const [ds, fin, statements] = await Promise.all([getDataset(), getFinance(), getStatements()]);
+  const today = todayJST(), thisMonth = monthOf(today);
   const requested = typeof sp.month === "string" && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : null;
   const month = requested ?? addMonths(thisMonth, -1);
 
@@ -15,6 +20,11 @@ export default async function SummaryPage({ searchParams }: PageProps<"/summary"
   const cur = computeMonth(ds, month, nights);
   const prev = computeMonth(ds, addMonths(month, -1), nights);
   const ly = computeMonth(ds, addMonths(month, -12), nights);
+
+  const bank = monthlyFinance(fin.rows, groupResolver(fin.saved));
+  const fys = plYears(statements, today);
+  const fy = fys.find((v) => String(v) === sp.fy) ?? fys[0];
+  const pl = monthlyPl({ ds, bank, statements, today, nights, forecast: fy === fys[0] ? forecastYear({ ds, bank, statements, today }) : null }, fy);
 
   const year = Number(month.slice(0, 4));
   const years = [year - 2, year - 1, year].map((y) => ({
@@ -50,6 +60,7 @@ export default async function SummaryPage({ searchParams }: PageProps<"/summary"
           </p>
         </div>
         <form className="flex flex-wrap items-center gap-2" action="/summary">
+          {fy !== fys[0] && <input type="hidden" name="fy" value={fy} />}
           <label className="flex items-center gap-2 text-[13px] text-muted">
             対象月
             <select name="month" defaultValue={month} className="h-11 rounded-lg border border-line-strong bg-white px-3 text-sm text-ink">
@@ -80,6 +91,8 @@ export default async function SummaryPage({ searchParams }: PageProps<"/summary"
           </div>
         ))}
       </div>
+
+      <MonthlyPlSection pl={pl} years={fys} month={month} />
 
       <div className="flex flex-wrap gap-4">
         <section className="min-w-0 flex-[999_1_640px] rounded-xl border border-line bg-white px-6 py-5">
