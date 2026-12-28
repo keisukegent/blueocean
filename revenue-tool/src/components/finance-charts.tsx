@@ -173,31 +173,44 @@ export function BalanceTrend({ points }: { points: { label: string; title: strin
 
 /** Company share per month (one series; red below zero, faded when the month is incomplete). */
 export function MonthlyOperatingBars({ months }: { months: FinanceMonth[] }) {
-  const { y, ticks } = scale(Math.min(...months.map((m) => m.operating)), Math.max(...months.map((m) => m.operating)), H);
-  const slot = W / months.length, bw = Math.min(26, slot * 0.6);
+  return <MonthlyBars name="会社の取り分" lightName="途中までの月" points={months.map((m) => ({ month: m.month, value: m.operating, light: !m.complete }))} />;
+}
+
+/** One signed yen value per month; `light` marks months that are not final. Up to 12 months also get value labels. */
+export function MonthlyBars({ points, name, lightName }: {
+  points: { month: string; value: number; light: boolean }[];
+  name: string;
+  lightName: string;
+}) {
+  const { y, ticks } = scale(Math.min(...points.map((p) => p.value)), Math.max(...points.map((p) => p.value)), H);
+  const slot = W / points.length, few = points.length <= 12, bw = Math.min(few ? 38 : 26, slot * 0.6);
   return (
     <figure className="m-0">
-      <Legend items={[{ label: "会社の取り分", color: SEA }, { label: "マイナスの月", color: BAD }, { label: "途中までの月", color: SEA_LIGHT }]} />
-      <Frame label={`月ごとの会社の取り分。${months.map((m) => `${monthJa(m.month)} ${shortYen(m.operating)}`).join("、")}`}>
+      <Legend items={[
+        { label: name, color: SEA }, { label: "マイナスの月", color: BAD },
+        ...(points.some((p) => p.light) || !few ? [{ label: lightName, color: SEA_LIGHT }] : []),
+      ]} />
+      <Frame label={`月ごとの${name}。${points.map((p) => `${monthJa(p.month)} ${shortYen(p.value)}`).join("、")}`}>
         {ticks.map((t) => (
           <g key={t}>
             <line x1={0} x2={W} y1={y(t)} y2={y(t)} stroke={t === 0 ? "#8a96a6" : GRID} />
             <text x={-8} y={y(t) + 4} fontSize={12} fill={AXIS} textAnchor="end">{shortYen(t)}</text>
           </g>
         ))}
-        {months.map((m, i) => {
-          const cx = i * slot + slot / 2, neg = m.operating < 0;
-          const color = !m.complete ? (neg ? BAD_LIGHT : SEA_LIGHT) : neg ? BAD : SEA;
-          const top = Math.min(y(0), y(m.operating)), h = Math.max(1, Math.abs(y(m.operating) - y(0)));
-          const showLabel = Number(m.month.slice(5)) % 3 === 1;
+        {points.map((p, i) => {
+          const cx = i * slot + slot / 2, neg = p.value < 0;
+          const color = p.light ? (neg ? BAD_LIGHT : SEA_LIGHT) : neg ? BAD : SEA;
+          const top = Math.min(y(0), y(p.value)), h = Math.max(1, Math.abs(y(p.value) - y(0)));
+          const m = Number(p.month.slice(5));
           return (
-            <g key={m.month}>
+            <g key={p.month}>
               <rect x={cx - bw / 2} y={top} width={bw} height={h} rx={3} fill={color}>
-                <title>{`${monthJa(m.month)} ${yen(m.operating)}${m.complete ? "" : "（途中まで）"}`}</title>
+                <title>{`${monthJa(p.month)} ${yen(p.value)}${p.light ? `（${lightName}）` : ""}`}</title>
               </rect>
-              {showLabel && (
-                <text x={cx} y={H + 20} fontSize={12} fill={AXIS} textAnchor="middle">
-                  {m.month.slice(5) === "01" || i < 3 ? `${m.month.slice(2, 4)}年${Number(m.month.slice(5))}月` : `${Number(m.month.slice(5))}月`}
+              {few && <text x={cx} y={neg ? top + h + 13 : top - 5} fontSize={11} fontWeight={700} fill={neg ? BAD : INK} textAnchor="middle">{shortYen(p.value)}</text>}
+              {(few || m % 3 === 1) && (
+                <text x={cx} y={H + 26} fontSize={12} fill={AXIS} textAnchor="middle">
+                  {m === 1 || (few ? i === 0 : i < 3) ? `${p.month.slice(2, 4)}年${m}月` : `${m}月`}
                 </text>
               )}
             </g>

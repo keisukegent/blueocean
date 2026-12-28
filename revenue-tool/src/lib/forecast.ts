@@ -5,8 +5,10 @@
 //    year from the same point in time (needs booking dates), otherwise last year's occupancy for the
 //    month. One room is a small sample, so its rate is blended with the company's. Rooms without a last
 //    year use the company's rate scaled by how they have sold since opening. Idle rooms expect nothing.
-//  Bank months not yet imported = booking revenue × last-12-month rates (deposits, owner, variable)
-//    and 6-month averages (payroll, fixed, other). Loan: 6-month median, so a new loan does not skew it.
+//  Bank months not yet imported = booking revenue × last-12-month rates (deposits, variable; owners are
+//    paid OWNER_LAG_MONTHS after the stay, so from the revenue of that earlier month) and 6-month averages (payroll, fixed, other). Loan: 6-month median, so a new loan does not skew it.
+//  Profit counts owner payments in the month of the stay, not of the payment: when sales grow, the
+//    payments still to come after the year end would otherwise be missing from the costs.
 //  決算書 figures = the above corrected by the gap measured in past years where both exist.
 //  Everything takes `today`, so last year can be forecast as of the same day and compared (backtest).
 import { addDays, addMonths, diffDays, fiscalYearOf, fiscalYearRange, monthEnd, monthOf, monthStart, shiftYears } from "./dates";
@@ -24,6 +26,8 @@ export type MetricKey = "sales" | "operating" | "operatingProfit" | "netProfit" 
 export const PICKUP_SPREAD = 0.2;
 /** 決算 adjustments are never treated as known better than ±1% of sales. */
 export const MIN_ADJ_SPREAD = 0.01;
+/** Owners are paid two months after the stay (August stays → October). */
+export const OWNER_LAG_MONTHS = 2;
 /** 均等割: due even in a loss-making year. */
 const MIN_TAX = 70_000;
 
@@ -71,7 +75,7 @@ export interface Forecast {
   metrics: Record<MetricKey, Range | null>;
   /** 決算書の売上高 ÷ 予約の売上, per past year; the latest is used. */
   salesRatios: { fy: number; ratio: number }[];
-  /** (営業利益 − 会社の取り分) ÷ 売上高, per past year; the average is used. */
+  /** (営業利益 − 会社の取り分 with owner payments by stay month) ÷ 売上高, per past year; the average is used. */
   adjustments: { fy: number; rate: number }[];
   /** Last bank month used as an actual. */
   bankThrough: string | null;
@@ -265,6 +269,28 @@ function forecastBookings(ix: Index, fy: number, today: string) {
   };
 }
 
+/** Bank months that are over and fully imported, oldest first. */
+export const actualMonths = (bank: FinanceMonth[], today: string) =>
+  bank.filter((m) => m.complete && m.month < monthOf(today)).sort((a, b) => a.month.localeCompare(b.month));
+
+/**
+ * Owner payments (negative) for the stays of a month. Paid ones come from the bank, OWNER_LAG_MONTHS
+ * later; the rest are estimated from the month's booking revenue at the rate of the last 12 bank months.
+ */
+export function ownerPayments(actual: FinanceMonth[], bookingRevenueOf: (month: string) => number) {
+  const byMonth = new Map(actual.map((m) => [m.month, m.net.owner]));
+  const last12 = actual.slice(-12);
+  const stays = sum(last12.map((m) => bookingRevenueOf(addMonths(m.month, -OWNER_LAG_MONTHS))));
+  const rate = stays > 0 ? sum(last12.map((m) => m.net.owner)) / stays : 0;
+  return {
+    rate,
+    forStays: (month: string, revenue: number): { amount: number; paid: boolean } => {
+      const paid = byMonth.get(addMonths(month, OWNER_LAG_MONTHS));
+      return paid == null ? { amount: revenue * rate, paid: false } : { amount: paid, paid: true };
+    },
+  };
+}
+
 export function forecastYear({ ds, bank, statements, today }: ForecastInput): Forecast | null {
   const ix = bookingIndex(ds);
   if (!ix.first) return null;
@@ -285,7 +311,7 @@ export function forecastYear({ ds, bank, statements, today }: ForecastInput): Fo
   const sales = ratio == null ? null : range((s) => bookingRevenue[s] * ratio);
 
   // Bank: complete, already finished months are actuals.
-  const actual = bank.filter((m) => m.complete && m.month < monthOf(today)).sort((a, b) => a.month.localeCompare(b.month));
+  const actual = actualMonths(bank, today);
   const bankThrough = actual.at(-1)?.month ?? null;
   const byMonth = new Map(actual.map((m) => [m.month, m]));
   const last12 = actual.slice(-12), last6 = actual.slice(-6);
@@ -293,49 +319,58 @@ export function forecastYear({ ds, bank, statements, today }: ForecastInput): Fo
   const bookedSame = sum(last12.map((m) => ix.revenue(monthStart(m.month), monthEnd(m.month))));
   const usable = bankThrough != null && bankThrough >= addMonths(fyFrom, -6) && deposits > 0 && bookedSame > 0;
 
+  const pastRevenue = (month: string) => ix.revenue(monthStart(month), monthEnd(month));
+  const owners = ownerPayments(actual, pastRevenue);
+  const bkBy = new Map(bk.map((m) => [m.month, m]));
+  const revenueOf = (month: string, s: Scenario) => {
+    const b = bkBy.get(month);
+    return b ? b.stayed + b.onBooks + b.pickup[s] : pastRevenue(month);
+  };
+
   const bankRows = new Map<string, ForecastMonth["bank"]>();
   let operating: Range | null = null, cash: Range | null = null;
+  /** 会社の取り分 with owner payments moved to the month of the stay. */
+  let earned: Range | null = null;
   if (usable) {
-    const rate = { in: deposits / bookedSame, owner: sum(last12.map((m) => m.net.owner)) / deposits, variable: sum(last12.map((m) => m.net.variable)) / deposits };
+    const rate = { in: deposits / bookedSame, variable: sum(last12.map((m) => m.net.variable)) / deposits };
     const fixed = { payroll: mean(last6.map((m) => m.net.payroll)), fixed: mean(last6.map((m) => m.net.fixed)), other: mean(last6.map((m) => m.net.other)), loan: median(last6.map((m) => m.net.loan)) };
     const startBalance = [...actual].reverse().find((m) => m.endBalance != null)?.endBalance ?? null;
-    const op = range(() => 0), end = range(() => startBalance ?? 0);
-    const bkBy = new Map(bk.map((m) => [m.month, m]));
+    const op = range(() => 0), paidOwners = range(() => 0), end = range(() => startBalance ?? 0);
     const first = bankThrough! < fyFrom ? addMonths(bankThrough!, 1) : fyFrom;
     for (let month = first; month <= fyLast; month = addMonths(month, 1)) {
       const a = byMonth.get(month);
       if (a) {
-        for (const s of SCENARIOS) op[s] += a.operating;
+        for (const s of SCENARIOS) { op[s] += a.operating; paidOwners[s] += a.net.owner; }
         bankRows.set(month, { ...a.net, operating: a.operating, balance: a.endBalance });
         continue;
       }
       // A missing month before the last import is already inside the later balance.
       const inBalance = month < bankThrough!;
-      const b = bkBy.get(month);
       for (const s of SCENARIOS) {
-        const rev = (b ? b.stayed + b.onBooks + b.pickup[s] : ix.revenue(monthStart(month), monthEnd(month))) * rate.in;
-        const owner = rev * rate.owner, variable = rev * rate.variable;
+        const rev = revenueOf(month, s) * rate.in;
+        const owner = revenueOf(addMonths(month, -OWNER_LAG_MONTHS), s) * owners.rate, variable = rev * rate.variable;
         const o = rev + owner + variable + fixed.payroll + fixed.fixed + fixed.other;
-        if (month >= fyFrom) op[s] += o;
+        if (month >= fyFrom) { op[s] += o; paidOwners[s] += owner; }
         if (!inBalance) end[s] += o + fixed.loan;
         if (s === "mid") bankRows.set(month, { revenue: rev, owner, variable, ...fixed, operating: o, balance: startBalance == null || inBalance ? null : end.mid });
       }
     }
     operating = op;
+    earned = range((s) => op[s] - paidOwners[s] + sum(bk.map((m) => owners.forStays(m.month, revenueOf(m.month, s)).amount)));
     cash = startBalance == null ? null : end;
   }
 
-  // 営業利益 against the bank's 会社の取り分, in years with all 12 bank months.
+  // 営業利益 against the same bank figure (owner payments by stay month), in years with all 12 bank months.
   const adjustments = past.flatMap((s) => {
     const ms = actual.filter((m) => fiscalYearOf(monthStart(m.month)) === s.fy);
     return ms.length === 12 && s.pl.sales && s.pl.operatingProfit != null
-      ? [{ fy: s.fy, rate: (s.pl.operatingProfit - sum(ms.map((m) => m.operating))) / s.pl.sales }] : [];
+      ? [{ fy: s.fy, rate: (s.pl.operatingProfit - sum(ms.map((m) => m.operating - m.net.owner + owners.forStays(m.month, pastRevenue(m.month)).amount))) / s.pl.sales }] : [];
   });
   let operatingProfit: Range | null = null, netProfit: Range | null = null;
-  if (operating && sales && adjustments.length) {
+  if (earned && sales && adjustments.length) {
     const rates = adjustments.map((a) => a.rate), avg = mean(rates);
     const adj: Range = { low: Math.min(avg - MIN_ADJ_SPREAD, ...rates), mid: avg, high: Math.max(avg + MIN_ADJ_SPREAD, ...rates) };
-    const opBank = operating;
+    const opBank = earned;
     // Which end is worse can flip when extra sales cost more than they bring, so order the results.
     const v = SCENARIOS.map((s) => opBank[s] + adj[s] * sales[s]);
     operatingProfit = { low: Math.min(...v), mid: v[1], high: Math.max(...v) };

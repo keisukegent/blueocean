@@ -6,7 +6,10 @@ import { addMonths, fyLabel, monthOf, todayJST } from "@/lib/dates";
 import { isDemo } from "@/lib/env";
 import { computeMonth, expandNights, mergeSources } from "@/lib/metrics";
 import { currentMember } from "@/lib/supabase/server";
-import { getStatements } from "@/lib/finance-data";
+import { getFinance, getStatements, groupResolver } from "@/lib/finance-data";
+import { monthlyFinance } from "@/lib/finance";
+import { forecastYear } from "@/lib/forecast";
+import { monthlyPl, PL_STATUS_LABEL, plNote, plYears } from "@/lib/monthly-pl";
 import { BS_ITEMS, PL_ITEMS, ratios } from "@/lib/statements";
 
 // Excel export of the summary: 36-month company trend, per-room month, channel mix.
@@ -62,6 +65,29 @@ export async function GET(request: NextRequest) {
     { header: "構成比", key: "share", width: 9, style: { numFmt: pctFmt } },
   ];
   cur.channels.forEach((c) => s3.addRow({ c: c.channel, rev: Math.round(c.revenue), share: c.share }));
+
+  // 毎月の収支, newest year first.
+  const [fin, plStatements] = await Promise.all([getFinance(), getStatements()]);
+  const today = todayJST(), bank = monthlyFinance(fin.rows, groupResolver(fin.saved));
+  const plInput = { ds, bank, statements: plStatements, today };
+  const forecast = forecastYear(plInput);
+  const pl = wb.addWorksheet("毎月の収支");
+  pl.columns = [
+    { header: "年度", key: "fy", width: 10 },
+    { header: "月", key: "m", width: 10 },
+    { header: "売上", key: "sales", width: 16, style: { numFmt: yenFmt } },
+    { header: "前年同月比", key: "yoy", width: 11, style: { numFmt: pctFmt } },
+    { header: "最終利益", key: "profit", width: 16, style: { numFmt: yenFmt } },
+    { header: "利益率", key: "margin", width: 9, style: { numFmt: pctFmt } },
+    { header: "状態", key: "status", width: 10 },
+    { header: "備考", key: "note", width: 40 },
+  ];
+  const whole = (v: number | null) => (v == null ? null : Math.round(v));
+  for (const fy of plYears(plStatements, today)) {
+    const y = monthlyPl({ ...plInput, forecast, nights }, fy);
+    for (const r of y.rows) pl.addRow({ fy: fyLabel(fy), m: r.month, sales: whole(r.sales), yoy: r.yoy, profit: whole(r.profit), margin: r.sales && r.profit != null ? r.profit / r.sales : null, status: PL_STATUS_LABEL[r.status], note: plNote(r) });
+    pl.addRow({ fy: fyLabel(fy), m: "合計", sales: whole(y.total.sales), profit: whole(y.total.profit), margin: y.total.sales && y.total.profit != null ? y.total.profit / y.total.sales : null, note: y.missing.join("") }).font = { bold: true };
+  }
 
   // Fiscal years (July–June).
   const years = annualBookings(ds, nights, todayJST());
