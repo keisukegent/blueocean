@@ -60,6 +60,7 @@ Supabase の値を入れずにデプロイすると、デモデータで動き�
 ### 3. Beds24
 
 1. Beds24 → Settings → Account → API で招待コード（invite code）を作成。スコープ：`read:properties` `read:bookings` `read:inventory`（料金反映に `write:inventory`）
+   - ほかのアカウントからリンクされた施設も使うときは、「Allow linked properties」にもチェックする。チェックがないと、その施設は「データ・設定」で「未連携」のままになる（あとから変えられないので、招待コードから作り直す）
 2. `POST https://beds24.com/api/v2/authentication/setup`（ヘッダー `code: 招待コード`）で refresh token を取得し、`BEDS24_REFRESH_TOKEN` に設定
 3. 「データ・設定」で「過去分も含めて全件を読み直す」にチェックして同期
 
